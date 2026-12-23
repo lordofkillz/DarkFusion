@@ -44,7 +44,7 @@ GPUtil==1.4.0
 nvidia-ml-py==13.615.71
 tqdm==4.70.1
 
-# OpenCV for DarkFusion, Ultralytics, SAHI, GroundingDINO, and EasyOCR.
+# OpenCV for DarkFusion, Ultralytics, SAHI, and EasyOCR.
 # Keep all three pinned together. EasyOCR declares the headless package explicitly.
 opencv-python==4.11.0.86
 opencv-contrib-python==4.11.0.86
@@ -64,9 +64,6 @@ lap==0.5.13
 sahi==0.11.36
 clip @ git+https://github.com/ultralytics/CLIP.git@88ade288431a46233f1556d1e141901b3ef0a36b
 
-# Direct GroundingDINO path used by darkfusion_dino.py.
-# Keep local model weights separately, especially Sam/groundingdino_swint_ogc.pth.
-groundingdino-py==0.4.0
 transformers==5.20.2
 tokenizers==0.23.3
 safetensors==0.8.0

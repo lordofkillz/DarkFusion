@@ -59,8 +59,7 @@ python darkfusion_build.py --outdir dist
 python -m twine check --strict dist/*.whl dist/*.tar.gz
 ```
 
-The GitHub build uses standard CPython, without Anaconda. Required SAM3,
-GroundingDINO and both DINOv3 checkpoints are installed automatically by the
+The GitHub build uses standard CPython, without Anaconda. Required SAM 3.1 and both DINOv3 checkpoints are installed automatically by the
 first full launch. The setup reuses the pinned installer manifest and DINOv3
 downloader; importing the package and checking application files do not download
 models or load ML frameworks. GPU drivers and system runtime prerequisites

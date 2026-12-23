@@ -113,6 +113,86 @@ def install_keep_duplicate_label_patch() -> None:
     dataset._darkfusion_keep_duplicates_installed = True
 
 
+def install_segmentation_validation_geometry_patch() -> None:
+    """Use real batch/prototype sizes for custom P2 segmentation validation.
+
+    Ultralytics 8.4.197 assumes stride-four prototypes when cropping predicted
+    masks and preparing targets. A P2 head produces stride-two prototypes,
+    which both misplaces crops and crashes mask IoU. Retain native matching,
+    losses and standard P3 results; adapt only differing spatial dimensions.
+    """
+    from functools import wraps
+
+    import torch
+    import torch.nn.functional as functional
+    from ultralytics.models.yolo.segment.val import SegmentationValidator
+
+    if getattr(SegmentationValidator, "_darkfusion_mask_geometry_installed", False):
+        return
+    preprocess = SegmentationValidator.preprocess
+    postprocess = SegmentationValidator.postprocess
+    prepare_batch = SegmentationValidator._prepare_batch
+
+    @wraps(preprocess)
+    def preprocess_with_image_shape(validator, batch):
+        batch = preprocess(validator, batch)
+        validator._darkfusion_segmentation_image_shape = tuple(batch["img"].shape[-2:])
+        validator._darkfusion_segmentation_mask_shapes = ()
+        return batch
+
+    @wraps(postprocess)
+    def postprocess_with_image_shape(validator, predictions):
+        image_shape = getattr(validator, "_darkfusion_segmentation_image_shape", None)
+        process = validator.process
+        if image_shape is None or process is None:
+            return postprocess(validator, predictions)
+
+        def process_at_input_size(*args, **kwargs):
+            kwargs["shape"] = image_shape
+            return process(*args, **kwargs)
+
+        # Restore identity before native target preparation checks which mask
+        # processor is active, including its full-resolution JSON/TXT path.
+        validator.process = process_at_input_size
+        try:
+            results = postprocess(validator, predictions)
+        finally:
+            validator.process = process
+        validator._darkfusion_segmentation_mask_shapes = tuple(
+            tuple(result["masks"].shape[-2:]) for result in results
+        )
+        return results
+
+    @wraps(prepare_batch)
+    def prepare_batch_at_prediction_size(validator, index, batch):
+        prepared = prepare_batch(validator, index, batch)
+        shapes = getattr(validator, "_darkfusion_segmentation_mask_shapes", ())
+        if index >= len(shapes) or not len(prepared["cls"]):
+            return prepared
+        mask_size = shapes[index]
+        if tuple(prepared["masks"].shape[-2:]) == mask_size:
+            return prepared
+        # Read the original targets rather than enlarging the upstream
+        # stride-four intermediate; preserve the user's mask_ratio detail.
+        if validator.args.overlap_mask:
+            masks = batch["masks"][index]
+            ids = torch.arange(1, len(prepared["cls"]) + 1, device=masks.device).view(-1, 1, 1)
+            masks = (masks == ids).float()
+        else:
+            masks = batch["masks"][batch["batch_idx"] == index].float()
+        if tuple(masks.shape[-2:]) != mask_size:
+            masks = functional.interpolate(
+                masks[None], mask_size, mode="bilinear", align_corners=False
+            )[0].gt_(0.5)
+        prepared["masks"] = masks
+        return prepared
+
+    SegmentationValidator.preprocess = preprocess_with_image_shape
+    SegmentationValidator.postprocess = postprocess_with_image_shape
+    SegmentationValidator._prepare_batch = prepare_batch_at_prediction_size
+    SegmentationValidator._darkfusion_mask_geometry_installed = True
+
+
 def _finite_number(value) -> bool:
     """Return True for finite scalar-like values without raising on tensors."""
     try:

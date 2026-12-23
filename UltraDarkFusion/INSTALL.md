@@ -14,7 +14,7 @@
 
 For Windows, use the [latest DarkFusionSetup.exe](https://github.com/lordofkillz/DarkFusion/releases/latest/download/DarkFusionSetup.exe).
 Choose a new writable folder. Setup installs a private runtime and the required
-SAM3/GroundingDINO models without changing existing Python environments.
+SAM 3.1 models without changing existing Python environments.
 FFmpeg, FFprobe and Deno are included privately for YouTube workflows; a system
 installation or PATH change is not required.
 

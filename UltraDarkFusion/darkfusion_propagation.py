@@ -1964,7 +1964,11 @@ def _propagation_lines_from_native_masks(
         label_type = record["type"]
         if label_type == "segmentation":
             new_line = self._seg_line_from_mask(
-                obj.class_id, mask, target_w, target_h
+                obj.class_id,
+                mask,
+                target_w,
+                target_h,
+                bridge_components=True,
             )
         elif label_type == "obb":
             new_line = self._obb_line_from_mask(
@@ -2163,7 +2167,11 @@ def _update_native_occlusion_tracks(self, target_image, masks, tracks):
         label_type = track["type"]
         if label_type == "segmentation":
             new_line = self._seg_line_from_mask(
-                track["class_id"], candidate_mask, target_w, target_h
+                track["class_id"],
+                candidate_mask,
+                target_w,
+                target_h,
+                bridge_components=True,
             )
         elif label_type == "obb":
             new_line = self._obb_line_from_mask(
@@ -2669,6 +2677,7 @@ def _propagate_lines_to_frame(self, previous_image, target_image, previous_lines
                         class_name,
                         guide_mask,
                         imgsz=self._sam_imgsz(),
+                        include_guide_components=True,
                     )
                     if mask is not None:
                         logger.debug(
@@ -2685,7 +2694,11 @@ def _propagate_lines_to_frame(self, previous_image, target_image, previous_lines
                     prompt_bbox,
                     imgsz=self._sam_imgsz(),
                 )
-                mask = self.select_sam_mask_for_polygon(mask, guide_mask)
+                mask = self.select_sam_mask_for_polygon(
+                    mask,
+                    guide_mask,
+                    include_guide_components=True,
+                )
             elif mask is None:
                 mask = self.get_sam_mask(target_image, list(prompt_bbox))
             if mask is None or int(np.count_nonzero(mask)) < 20:
@@ -2748,7 +2761,13 @@ def _propagate_lines_to_frame(self, previous_image, target_image, previous_lines
             if not 0.25 <= target_area / source_area <= 4.0:
                 continue
             if label_type == "segmentation":
-                new_line = self._seg_line_from_mask(box.class_id, mask, target_w, target_h)
+                new_line = self._seg_line_from_mask(
+                    box.class_id,
+                    mask,
+                    target_w,
+                    target_h,
+                    bridge_components=True,
+                )
             elif label_type == "obb":
                 new_line = self._obb_line_from_mask(box.class_id, mask, target_w, target_h)
             else:

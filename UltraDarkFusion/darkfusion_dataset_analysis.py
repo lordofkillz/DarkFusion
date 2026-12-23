@@ -1720,10 +1720,11 @@ class ScanAnnotations(QObject):
             coverage["status"] = "canceled"
             return
 
-        # LLM-based borderline verification for 10-70% similarity range
+        review_backend = getattr(self, "_scan_vision_backend", "qwen")
         llm_coverage = {
-            "enabled": True,
-            "status": "not_needed" if coverage.get("backend") == "dinov3" else "skipped_without_dinov3",
+            "enabled": review_backend != "off",
+            "status": ("disabled" if review_backend == "off" else
+                       "not_needed" if coverage.get("backend") == "dinov3" else "skipped_without_dinov3"),
             "model": "not_run",
             "candidates_checked": 0,
             "cached_results": 0,
@@ -1768,7 +1769,7 @@ class ScanAnnotations(QObject):
             llm_candidates_checked = llm_coverage.get("candidates_checked", 0)
             max_llm_candidates = 50  # Limit to prevent timeout
             llm_eligible = (
-                coverage.get("backend") == "dinov3" and 0.10 <= score <= 0.70
+                review_backend != "off" and coverage.get("backend") == "dinov3" and 0.10 <= score <= 0.70
                 and llm_candidates_checked < max_llm_candidates
             )
             # No server/model setup until an unresolved, eligible object actually
@@ -1780,12 +1781,14 @@ class ScanAnnotations(QObject):
                     llm_verifier = BorderlineLLMVerifier(
                         cache_dir=os.path.join(app_dir, ".darkfusion_cache", "llm_borderline"),
                         enabled=True,
+                        backend=review_backend,
+                        qwen_path=getattr(self, "_scan_qwen_path", None),
                     )
                     if llm_verifier.health_check():
                         llm_coverage.update(status="ready", model=str(llm_verifier.available_model))
                         logger.info("LLM borderline verifier ready: %s", llm_verifier.available_model)
                     else:
-                        llm_coverage.update(status="unavailable", unavailable_reason="Ollama not running or no vision models available")
+                        llm_coverage.update(status="unavailable", unavailable_reason="Selected vision model unavailable")
                         llm_verifier = None
                 except Exception as error:
                     llm_coverage.update(status="error", error=str(error)[:500])
@@ -1809,6 +1812,8 @@ class ScanAnnotations(QObject):
                         )
                         if llm_result.get("cached"):
                             llm_coverage["cached_results"] += 1
+                        if llm_result.get("error") == "llm_error" and review_backend == "qwen":
+                            llm_coverage.update(status="error", error=llm_result.get("reasoning", ""))
                         
                         # If LLM confirms label with high confidence, protect it
                         if (llm_result.get("verified") is True and 
@@ -1852,6 +1857,8 @@ class ScanAnnotations(QObject):
                 "high": "High-priority possible false positive. ",
                 "moderate": "Moderate-priority possible false positive. ",
             }.get(evidence_strength, "")
+            if isinstance(llm_result, dict) and llm_result.get("verified") is False:
+                priority_prefix += "Vision review flagged a possible class mismatch. "
             issue = self._make_issue(
                 "visual_class_outlier",
                 "warning" if evidence_strength == "high" else "info",
@@ -1928,11 +1935,8 @@ class ScanAnnotations(QObject):
             self.issues.append(issue)
 
         # Finalize LLM coverage
-        if llm_verifier:
-            try:
-                llm_coverage["status"] = "complete"
-            except Exception:
-                pass
+        if llm_verifier and llm_coverage["status"] == "ready":
+            llm_coverage["status"] = "complete"
         coverage["llm_borderline_verification"] = llm_coverage
 
         coverage["status"] = "complete"
@@ -3333,7 +3337,7 @@ class ScanAnnotations(QObject):
             "Layer 3: SAM3 checks unresolved shapes against annotations you reviewed and kept, "
             "not against the suspicious candidates themselves. Without enough confirmed-good "
             "examples, shape evidence stays unknown. "
-            "Layer 4: LLM (Ollama) runs only for unresolved borderline cases (10-70% similarity). "
+            "Layer 4 uses the selected vision model for unresolved cases (10-70% similarity). "
             "Conflicting evidence stays in review. This scan never changes labels."
         )
         for checkbox in (
@@ -3379,42 +3383,21 @@ class ScanAnnotations(QObject):
         tools_layout.addWidget(visual_class_verify_check, 4, 0, 1, 5)
         tools_layout.addWidget(visual_shape_verify_check, 5, 0, 1, 5)
         
-        ollama_install_check = QtWidgets.QCheckBox("Auto-install Ollama for LLM verification (4th layer)", tools_group)
-        ollama_install_check.setObjectName("datasetAnalysisOllamaInstall")
-        saved_ollama = health_settings.value("ollama_auto_install", "false").lower() in ("1", "true", "yes")
-        ollama_install_check.setChecked(saved_ollama)
-        ollama_install_check.toggled.connect(
-            lambda checked: health_settings.setValue("ollama_auto_install", "true" if checked else "false")
-        )
-        ollama_install_note = QtWidgets.QLabel(
-            "First scan: 15-20 minutes (one-time download). Subsequent scans: instant."
-        )
-        ollama_install_note.setWordWrap(True)
-        ollama_install_note.setStyleSheet("color: #9aa4af;")
-        
-        # LLM Model Selection (NEW)
-        llm_model_label = QtWidgets.QLabel("LLM Model")
+        llm_model_label = QtWidgets.QLabel("Borderline review")
         llm_model_combo = QtWidgets.QComboBox(tools_group)
         llm_model_combo.setObjectName("datasetAnalysisLLMModel")
-        llm_models = [
-            "Auto (detect available)",
-            "Qwen2-VL 4B (recommended - fast)",
-            "LLaVA 7B (accurate but slower)",
-            "Hermes 7B (reasoning-focused)",
-        ]
-        llm_model_combo.addItems(llm_models)
-        saved_model = health_settings.value("llm_model_choice", "Auto (detect available)")
-        llm_model_combo.setCurrentText(saved_model if saved_model in llm_models else "Auto (detect available)")
-        llm_model_combo.currentTextChanged.connect(
-            lambda text: health_settings.setValue("llm_model_choice", text)
+        llm_model_combo.addItem("Qwen3-VL · Local Transformers", "qwen")
+        llm_model_combo.addItem("Ollama · Existing server", "ollama")
+        llm_model_combo.addItem("Off", "off")
+        selected = health_settings.value("review_vision_backend", "qwen")
+        llm_model_combo.setCurrentIndex(max(0, llm_model_combo.findData(selected)))
+        llm_model_combo.currentIndexChanged.connect(
+            lambda _: health_settings.setValue("review_vision_backend", llm_model_combo.currentData())
         )
         llm_model_combo.setToolTip(
-            "Choose which LLM model to use for borderline verification. "
-            "Qwen2-VL is fastest (recommended). LLaVA is more accurate. "
-            "Hermes is good for reasoning-heavy tasks."
+            "Check up to 50 unresolved object crops. Local Qwen uses the folder in Auto Label. "
+            "Ollama requires a running service with Qwen2-VL or LLaVA. No automatic installation."
         )
-        
-        # Presets (NEW)
         presets_label = QtWidgets.QLabel("Scan Presets")
         presets_layout = QtWidgets.QHBoxLayout()
         presets_layout.setSpacing(6)
@@ -3450,8 +3433,6 @@ class ScanAnnotations(QObject):
         presets_layout.addWidget(preset_thorough)
         presets_layout.addStretch()
         
-        tools_layout.addWidget(ollama_install_check, 6, 0, 1, 5)
-        tools_layout.addWidget(ollama_install_note, 7, 0, 1, 5)
         tools_layout.addWidget(llm_model_label, 8, 0)
         tools_layout.addWidget(llm_model_combo, 8, 1, 1, 2)
         tools_layout.addWidget(presets_label, 9, 0)
@@ -3586,11 +3567,6 @@ class ScanAnnotations(QObject):
         scan_status.setWordWrap(True)
         outer_layout.addWidget(scan_status)
         
-        ollama_status = QtWidgets.QLabel("")
-        ollama_status.setObjectName("datasetAnalysisOllamaStatus")
-        ollama_status.setWordWrap(True)
-        ollama_status.setStyleSheet("color: #9ecbff;")
-        outer_layout.addWidget(ollama_status)
         scan_progress = QtWidgets.QProgressBar(dialog)
         scan_progress.setObjectName("datasetAnalysisProgress")
         scan_progress.setRange(0, 100)
@@ -3832,23 +3808,6 @@ class ScanAnnotations(QObject):
                 bool(visual_shape_verify_check.isChecked()),
             )
             
-            # Auto-install Ollama if checkbox enabled
-            if ollama_install_check.isChecked():
-                from darkfusion_ollama_auto_setup import ensure_ollama_ready
-                ollama_status.setText("Installing Ollama and pulling model (this may take 15-20 minutes on first run)...")
-                ollama_status.setStyleSheet("color: #f0b45f;")
-                dialog.update()
-                QtWidgets.QApplication.processEvents()
-                
-                success, model = ensure_ollama_ready(silent=True)
-                if success:
-                    ollama_status.setText(f"✓ Ollama ready with {model} model. Scan will use full 4-layer verification.")
-                    ollama_status.setStyleSheet("color: #a8e6a1;")
-                else:
-                    ollama_status.setText("⚠ Ollama installation failed or not available. Scan will use 3-layer verification instead.")
-                    ollama_status.setStyleSheet("color: #ff9999;")
-            else:
-                ollama_status.setText("")
             
             self.base_directory = dataset_dir
             try:
@@ -4362,6 +4321,8 @@ class ScanAnnotations(QObject):
 
         scan_context = {
             "checks": checks,
+            "vision_backend": health_settings.value("review_vision_backend", "qwen"),
+            "qwen_path": QSettings("UltraDarkFusion", "AutoLabel").value("qwen_model_path", ""),
             "quality_thresholds": self._saved_quality_thresholds(),
             "valid_classes": self.valid_classes,
             "expected_keypoint_count": self.expected_keypoint_count,
@@ -4417,6 +4378,8 @@ class ScanAnnotations(QObject):
             scan_context.get("training_size_source", "") or ""
         )
         self._scan_polygon_preference_override = scan_context.get("polygon_preference")
+        self._scan_vision_backend = scan_context.get("vision_backend", "qwen")
+        self._scan_qwen_path = scan_context.get("qwen_path")
         self._scan_expected_annotation_family_override = scan_context.get("expected_annotation_family")
         self._scan_duplicate_iou_override = scan_context.get("duplicate_iou_threshold")
         self._scan_visual_outliers_override = bool(
@@ -4622,6 +4585,8 @@ class ScanAnnotations(QObject):
             self._scan_visual_outlier_threshold_override = None
             self._scan_visual_outlier_passes_override = None
             self._scan_visual_class_verify_override = None
+            self._scan_vision_backend = "qwen"
+            self._scan_qwen_path = None
             self._scan_checks_override = None
             self._scan_context_active = False
 

@@ -180,7 +180,7 @@ function Open-ModelPackage([string]$PackageFile, [string]$ManifestFile, $Runtime
         $unpackedBytes = Get-ManifestInteger $modelManifest 'unpacked_size_bytes'
         $allowed = @{
             'Sam/sam3.pt' = 'app/UltraDarkFusion/Sam/sam3.pt'
-            'Sam/groundingdino_swint_ogc.pth' = 'app/UltraDarkFusion/Sam/groundingdino_swint_ogc.pth'
+            'Sam/SAM-LICENSE.txt' = 'app/UltraDarkFusion/Sam/SAM-LICENSE.txt'
         }
         $requested = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
         [long]$requestedBytes = 0
@@ -240,7 +240,7 @@ function Open-ModelPackage([string]$PackageFile, [string]$ManifestFile, $Runtime
             $modelNames.Add($relative, $isDirectory)
             if ($isDirectory -and $entry.Length -ne 0) { throw "The model package has an invalid directory entry: $name" }
             # Other bundle support files already ship with the runtime. Extract only
-            # these two explicitly mapped checkpoints; never overwrite support files.
+            # the checkpoint and its license; never overwrite support files.
             if ($requested.ContainsKey($relative)) {
                 $file = $requested[$relative]
                 if ($isDirectory -or $entry.Length -ne $file.Size) { throw "The model package has an invalid required file: $name" }
@@ -256,7 +256,7 @@ function Open-ModelPackage([string]$PackageFile, [string]$ManifestFile, $Runtime
                 }
             }
         }
-        if ($selected.Count -ne $requested.Count) { throw 'The model package is missing a required SAM3 or GroundingDINO checkpoint.' }
+        if ($selected.Count -ne $requested.Count) { throw 'The model package is missing a required SAM 3.1 checkpoint or license.' }
         return [pscustomobject]@{ Stream = $modelStream; Archive = $modelArchive; Entries = $selected; Size = $unpackedBytes; Hash = $hash }
     }
     catch {
@@ -288,7 +288,7 @@ function Install-ModelFiles($Package) {
             $input.Dispose()
         }
     }
-    Write-InstallLog 'SAM3 and GroundingDINO checkpoints installed and verified.'
+    Write-InstallLog 'SAM 3.1 checkpoint and license installed and verified.'
 }
 
 function Invoke-PrivatePython([string]$Python, [string[]]$Arguments) {

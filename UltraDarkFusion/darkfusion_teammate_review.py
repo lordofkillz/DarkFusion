@@ -88,6 +88,7 @@ class TeammateMarkerClassifier:
         self.text_features = None
         self._model_lock = threading.Lock()
         self._ocr_reader = None
+        self.nameplate_reader = None
         self.last_ocr_error = ""
         self.last_evidence_counts = {"visual_marker": 0, "ocr_gamer_tag": 0}
 
@@ -215,6 +216,15 @@ class TeammateMarkerClassifier:
             for reference, crop in zip(references, crops)
             if has_paired_marker_layout(crop)
         ]
+        if ocr and getattr(self, "nameplate_reader", None) is not None:
+            try:
+                self._check_nameplates(normalized_images, references, rejected, batch_size,
+                                       ocr_name_semantic, ocr_symbol_semantic)
+            except Exception as error:
+                self.last_ocr_error = str(error)
+                self.nameplate_reader.close()
+                self.nameplate_reader = None
+        screened = [(ref, crop) for ref, crop in screened if ref[1] not in rejected[ref[0]]]
         if not screened:
             return rejected
 
@@ -290,6 +300,56 @@ class TeammateMarkerClassifier:
                 rejected[image_index].add(box_index)
                 self.last_evidence_counts["ocr_gamer_tag"] += 1
         return rejected
+
+    def _check_nameplates(self, images, references, rejected, batch_size, name_min, symbol_min):
+        """Additional evidence for tags above or outside the narrow visual marker crop."""
+        candidates = []
+        anchors = {}
+        for i, k, box in references:
+            image = images[i]
+            x, y, r, _ = np.asarray(box) * (image.size * 2)
+            cx = (x + r) / 2
+            anchors.setdefault(i, []).append((k, cx, y))
+            if y < 12:
+                continue
+            scale = max(1., min(image.size) / 448.)
+            left, top = int(max(0, cx-96*scale)), int(max(0, y-86*scale))
+            crop = image.crop((left, top, int(min(image.width, cx+96*scale)),
+                               int(min(image.height, y+26*scale))))
+            tolerance = min(24*scale, max(10*scale, .6*(r-x)))
+            candidates.append((i, k, crop, cx-left, y-top, left, top, tolerance))
+        for start in range(0, len(candidates), 8):
+            group = candidates[start:start+8]
+            rows = self.nameplate_reader.read([c[2] for c in group])
+            hits = []
+            for (i, k, crop, ax, ay, left, top, tolerance), words in zip(group, rows):
+                # The OCR API returns dictionaries in reading order. Each word
+                # carries its own polygon, independent of detector output order.
+                tokens = []
+                for word in words:
+                    if not word.get("polygon") or not word.get("text"):
+                        continue
+                    tx = np.mean(word["polygon"], axis=0)[0]
+                    if abs(tx-ax) > tolerance:
+                        continue
+                    # Never borrow a nearby player's tag, even in an overlapping crop.
+                    if any(other != k and abs(oy-top-ay) < crop.height*.35
+                           and abs(ox-left-tx) <= abs(tx-ax)+2
+                           for other, ox, oy in anchors[i]):
+                        continue
+                    tokens.append((word["polygon"], word["text"],
+                                   min(word["confidence"], word["detection_confidence"])))
+                text, _ = gamer_tag_from_ocr(tokens, crop.height, .45, image_width=crop.width,
+                                             anchor_x=ax, anchor_y=ay)
+                if text:
+                    hits.append((i, k, crop))
+            if not hits:
+                continue
+            details = self.score_details([c[2] for c in hits], batch_size=batch_size)
+            for (i, k, _), (_, name, symbol) in zip(hits, details):
+                if name >= name_min and symbol >= symbol_min:
+                    rejected[i].add(k)
+                    self.last_evidence_counts["ocr_gamer_tag"] += 1
 
 
 def marker_crop(image, ground_truth):

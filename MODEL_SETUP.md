@@ -1,60 +1,26 @@
-# Model files
+# DarkFusion model setup
 
-Model checkpoints and TensorRT/ONNX exports are intentionally excluded from
-Git. They are large, hardware-specific, and standard GitHub repositories reject
-individual files larger than 100 MB.
+## SAM 3.1
 
-## Required DarkFusion model bundle
+The Windows installer and pip launcher fetch and verify the [required model bundle](https://github.com/lordofkillz/DarkFusion/releases/tag/sam-3.1-weights).
+The pip launcher stores the new models in `%LOCALAPPDATA%\DarkFusion\pip\models\sam31`.
+It leaves the previous SAM checkpoint in place for earlier releases.
 
-For the **pip package**, the first `darkfusion` launch automatically installs and
-verifies SAM3, GroundingDINO, DINOv3 Base and DINOv3 Large before opening the GUI.
-The shared location is `%LOCALAPPDATA%\DarkFusion\pip\models`; package updates
-reuse these files. Run `darkfusion --setup-models` for setup without the GUI, or
-add `--models-from "C:\DarkFusion\UltraDarkFusion\Sam"` to import and verify an
-existing installation's required checkpoints. The source and EXE paths below
-remain unchanged. See [pip setup](distribution/README.md) for details.
+For a source install, download all eight numbered parts into one folder.
+Use 7-Zip to open `DarkFusion-SAM31.zip.001` and extract the `Sam` folder
+into `UltraDarkFusion`. Keep both `Sam/sam3.pt` and `Sam/SAM-LICENSE.txt`.
+The filename `sam3.pt` is intentional. The SAM 3.1 checkpoint is 3,502,755,717
+bytes. See the [SHA-256 manifest](installer/windows/model-bundle.json)
+and [SAM License](UltraDarkFusion/SAM-LICENSE.txt).
 
-The recommended Windows **DarkFusionSetup.exe** downloads and installs this
-bundle automatically before setup finishes. The installed checkpoints are at
-`<installation folder>\app\UltraDarkFusion\Sam\sam3.pt` and
-`<installation folder>\app\UltraDarkFusion\Sam\groundingdino_swint_ogc.pth`.
-No manual model download is needed with that installer.
+## Local vision models for Auto Label
 
-For a Python/source installation or the optional offline runtime distribution,
-download the
-[DarkFusion 5.2 required model bundle (3.84 GB)](https://drive.google.com/file/d/1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS/view?usp=sharing),
-then extract its `Sam` folder into the repository's `UltraDarkFusion` folder.
-For an offline runtime installation, extract it into
-`<installation folder>\app\UltraDarkFusion` instead. On the standard Python
-installation path, verify that these files exist:
-
-```text
-C:\DarkFusion\UltraDarkFusion\Sam\sam3.pt
-C:\DarkFusion\UltraDarkFusion\Sam\groundingdino_swint_ogc.pth
-```
-
-Bundle SHA-256:
-`2B26091FC94CE73A6EA1554D1E8CFE5DD3A5BE9F0EA8A66A8CA32DEC07FC9A5A`
-
-UltraDarkFusion can launch without the large checkpoints, but SAM3 snapping,
-SAM3 masks/augmentation, and GroundingDINO auto-labeling require them.
-
-## Required paths by feature
-
-| Feature | Expected file | Notes |
-| --- | --- | --- |
-| SAM3 snapping, masks, and SAM3 augmentation | `UltraDarkFusion/Sam/sam3.pt` | Required for SAM3 tools. |
-| GroundingDINO auto-labeling | `UltraDarkFusion/Sam/groundingdino_swint_ogc.pth` | Swin-T OGC checkpoint. |
-| FSRCNN 4x super-resolution | `UltraDarkFusion/Sam/FSRCNN_x4.pb` | Small support model included in the repository. |
-| YOLO/YOLOE inference and training | Any `.pt`, `.onnx`, or `.engine` selected in the UI | Keep user models outside the repository. |
-| ReID tracking | `UltraDarkFusion/yolo26n-reid.onnx` | Optional; only required for the matching tracker configuration. |
-| Legacy Darknet inference | User-selected `.cfg`, `.weights`, and matching class names | Optional legacy backend. |
-
-GroundingDINO publishes its checkpoints from the official project:
-https://github.com/IDEA-Research/GroundingDINO
-
-The published bundle contains the checkpoints used with the pinned DarkFusion
-environment. Keep the file names and directory layout unchanged.
+Select a local [WeVisOne-VL-4B](https://huggingface.co/tencent/WeVisOne-VL-4B)
+model folder including `model.safetensors` and `mask_decoder.pt`, or the
+[Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct)
+model. These separate weights are not in the SAM archive. DarkFusion uses
+Transformers locally. The [WeVisOne inference code](UltraDarkFusion/wevisone_vl/NOTICE.md)
+is included.
 
 ## Visual similarity review: DINOv3
 
@@ -83,8 +49,7 @@ and [attribution](UltraDarkFusion/darkfusion_dinov3/NOTICE.md) accompanying Meta
 unmodified weights and vendored inference code. Upstream:
 [Meta DINOv3](https://github.com/facebookresearch/dinov3).
 
-Only the selected model downloads. These weights are separate from the existing
-SAM3/GroundingDINO Google Drive bundle, which remains unchanged.
+Only the selected model downloads. These weights are separate from the SAM 3.1 bundle.
 
 Descriptors are cached under `UltraDarkFusion/.darkfusion_cache/review_similarity`.
 Unchanged, fully cached searches need neither internet nor a loaded model.
@@ -108,6 +73,12 @@ candidate and caches the reader. It reads only a compact 384 x 112 player-name
 strip; visual confirmations do not require OCR. First-use downloads/loading
 can take longer than normal inference. These models do not need a Google Drive
 bundle update. SAM3 shape analysis uses the existing `Sam/sam3.pt` checkpoint.
+
+For the optional YOLO OCR nameplate check in Auto Label, enable teammate
+filtering and the OCR option. This separate reader expects
+`UltraDarkFusion/weights/OCR/yolo26m-ocr.pt` and the isolated OCR runtime
+in `UltraDarkFusion/weights/OCR/runtime`. EasyOCR remains available for
+the existing teammate review workflow.
 
 ## TensorRT engines
 

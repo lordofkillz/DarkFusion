@@ -7,7 +7,7 @@ repeat until the model works well for the intended scenario.
 ## 1. Install and launch
 
 Follow the installation steps in [README.md](README.md). For SAM3 snapping,
-SAM3 masks and augmentation, and GroundingDINO auto-labeling, also install the
+masks, augmentation and SAM-assisted auto-labeling, also install the
 [required model bundle](MODEL_SETUP.md).
 
 Launch DarkFusion from the repository folder:
@@ -530,12 +530,14 @@ between unrelated or unnumbered images, no added preview, and no effect on live
 inference. SAM3 adds processing time and is not a guarantee against gameplay
 HUD false positives; review a small sample first.
 
-### GroundingDINO
+### WeVisOne and Qwen
 
-Use GroundingDINO when there is no suitable trained detector yet. Enter clear
-class prompts that describe the visible objects. DINO is useful for producing
-first-pass boxes, but its class mapping and object boundaries must be reviewed.
-SAM3 can then help refine geometry where appropriate.
+Choose the annotation type, project classes and local model in Auto Label.
+For SAM 3.1 with WeVisOne, SAM proposes candidates and WeVisOne checks them.
+For Qwen, the vision model locates candidates and SAM can refine their geometry.
+Start with a few images and review partial occlusions and class assignments.
+Keep existing labels enabled to preserve manual work. Select overwrite only
+when you intend to replace labels. See [model setup](MODEL_SETUP.md).
 
 ### SAHI slice labeling
 

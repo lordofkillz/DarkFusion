@@ -45,7 +45,7 @@ from darkfusion_training_size import (
 )
 from darkfusion_training_widgets import (
     TrainingBatchSpinBox, TrainingEvaluatorActivityIndicator, TrainingMetricsPlot,
-    TrainingHyperparametersWidget,
+    TrainingHyperparametersWidget, TrainingChartsWidget,
 )
 from darkfusion_ui_controls import blocked_signals, snap_int_to_multiple, CollapsibleSettingsGroup
 from datetime import datetime
@@ -668,46 +668,10 @@ def open_training_evaluator_dialog(self):
     metrics_layout.addWidget(metrics_splitter, 1)
     evaluator_tabs.addTab(metrics_tab, "Live Metrics")
 
-    charts_tab = QtWidgets.QWidget()
-    charts_layout = QtWidgets.QVBoxLayout(charts_tab)
-    charts_layout.setContentsMargins(8, 8, 8, 8)
-    charts_layout.setSpacing(8)
-    diagnosis_panel = QtWidgets.QFrame()
-    diagnosis_panel.setObjectName("trainingDiagnosisPanel")
-    diagnosis_layout = QtWidgets.QHBoxLayout(diagnosis_panel)
-    diagnosis_layout.setContentsMargins(10, 8, 10, 8)
-    diagnosis_layout.setSpacing(8)
-    diagnosis_light = QtWidgets.QFrame()
-    diagnosis_light.setFixedSize(14, 14)
-    diagnosis_title = QtWidgets.QLabel("Waiting for metrics")
-    diagnosis_title.setMinimumWidth(130)
-    diagnosis_detail = QtWidgets.QLabel("No results.csv rows yet.")
-    diagnosis_detail.setWordWrap(True)
-    diagnosis_detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
-    diagnosis_layout.addWidget(diagnosis_light)
-    diagnosis_layout.addWidget(diagnosis_title)
-    diagnosis_layout.addWidget(diagnosis_detail, 1)
-    charts_layout.addWidget(diagnosis_panel)
-    score_plot = TrainingMetricsPlot("mAP / Precision / Recall", value_range=(0.0, 1.0))
-    loss_plot = TrainingMetricsPlot("Training / Validation Loss")
-    charts_layout.addWidget(score_plot, 1)
-    charts_layout.addWidget(loss_plot, 1)
-    artifact_row = self._row_layout(8)
-    artifact_combo = QtWidgets.QComboBox()
-    artifact_combo.setToolTip("Ultralytics images from the active run, such as results.png, PR curves, confusion matrix, or val batch previews.")
-    open_artifact_btn = QtWidgets.QPushButton("Open Viewer")
-    open_artifact_btn.setToolTip("Open the selected visual in a zoomable image viewer.")
-    artifact_row.addWidget(QtWidgets.QLabel("Visual"))
-    artifact_row.addWidget(artifact_combo, 1)
-    artifact_row.addWidget(open_artifact_btn)
-    charts_layout.addLayout(artifact_row)
-    artifact_preview = QtWidgets.QLabel("No visual artifact yet")
-    artifact_preview.setAlignment(Qt.AlignCenter)
-    artifact_preview.setMinimumHeight(120)
-    artifact_preview.setFrameShape(QtWidgets.QFrame.StyledPanel)
-    artifact_preview.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
-    artifact_preview.setCursor(Qt.PointingHandCursor)
-    charts_layout.addWidget(artifact_preview, 2)
+    charts_tab = TrainingChartsWidget(
+        preview_callback=self._training_eval_set_artifact_preview,
+        open_callback=self.open_training_eval_artifact_viewer,
+    )
     evaluator_tabs.addTab(charts_tab, "Charts")
 
     validation_review_tab = QtWidgets.QWidget()
@@ -1454,14 +1418,7 @@ def open_training_evaluator_dialog(self):
         "resume_note_label": resume_note_label,
         "metrics_table": metrics_table,
         "log_text": log_text,
-        "diagnosis_panel": diagnosis_panel,
-        "diagnosis_light": diagnosis_light,
-        "diagnosis_title": diagnosis_title,
-        "diagnosis_detail": diagnosis_detail,
-        "score_plot": score_plot,
-        "loss_plot": loss_plot,
-        "artifact_combo": artifact_combo,
-        "artifact_preview": artifact_preview,
+        **charts_tab.widgets,
     }
     self.training_evaluator_run_widgets = run_widgets
     self._training_eval_update_diagnosis_widgets(
@@ -1469,9 +1426,6 @@ def open_training_evaluator_dialog(self):
         {"state": "idle", "title": "Waiting for metrics", "detail": "No results.csv rows yet.", "issues": []},
     )
     self._training_eval_update_baseline_widget(run_widgets)
-    artifact_combo.currentIndexChanged.connect(lambda _index: self._training_eval_set_artifact_preview(artifact_combo, artifact_preview))
-    open_artifact_btn.clicked.connect(lambda _checked=False: self.open_training_eval_artifact_viewer(artifact_combo.currentData()))
-    artifact_preview.mouseDoubleClickEvent = lambda _event: self.open_training_eval_artifact_viewer(artifact_combo.currentData())
 
     health_tab = QtWidgets.QWidget()
     health_layout = QtWidgets.QVBoxLayout(health_tab)
@@ -6078,8 +6032,8 @@ def launch_training_evaluator_logged_command(self, command, title="Training Eval
         runner_path,
         f"--log={log_path}",
         f"--cwd={APP_DIR}",
-        "--max-commit-gb=48",
         "--min-system-available-gb=4",
+        "--min-system-commit-available-gb=4",
         "--",
         *command,
     ]

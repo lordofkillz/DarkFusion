@@ -204,7 +204,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         auto heading = add(window, L"STATIC", L"Install DarkFusion", 0, 24, 20, 565, 35);
         SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(headingFont), TRUE);
-        add(window, L"STATIC", onlineSetup() ? L"Includes the app, Python runtime, SAM3 and GroundingDINO models. Setup downloads and installs them automatically." : L"Includes its own Python runtime. Your other Python and Conda environments stay separate.", 0, 24, 65, 555, 48);
+        add(window, L"STATIC", onlineSetup() ? L"Includes the app, Python runtime, the SAM 3.1 model. Setup downloads and installs them automatically." : L"Includes its own Python runtime. Your other Python and Conda environments stay separate.", 0, 24, 65, 555, 48);
         add(window, L"STATIC", L"Install to a writable folder", 0, 24, 125, 555, 22);
         destinationEdit = add(window, L"EDIT", installDirectory.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, 24, 153, 448, 31, Destination);
         browseButton = add(window, L"BUTTON", L"Browse...", WS_TABSTOP | BS_PUSHBUTTON, 482, 152, 105, 33, Browse);

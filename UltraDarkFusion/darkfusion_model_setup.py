@@ -78,7 +78,7 @@ def _install_stream(source, destination, spec):
 
 
 def _bundle_specs(manifest):
-    expected = {"sam3.pt", "groundingdino_swint_ogc.pth"}
+    expected = {"sam3.pt", "SAM-LICENSE.txt"}
     specs = {}
     for record in manifest["files"]:
         name = PurePosixPath(record["archive_path"]).name
@@ -123,14 +123,50 @@ def _safe_archive(archive):
 
 
 def _download_bundle(manifest, cache, status):
+    archive = cache / "required-models.zip"
+    if "parts" not in manifest:
+        return _download_file(manifest, archive, status)
+    expected = {"size": manifest["size_bytes"], "sha256": manifest["sha256"]}
+    if _verified(archive, expected, {}):
+        return archive
+    parts = manifest["parts"]
+    if not parts or sum(item["size_bytes"] for item in parts) != expected["size"]:
+        raise ModelSetupError("Incorrect SAM bundle part sizes.")
+    paths = []
+    for index, part in enumerate(parts, 1):
+        name = f"DarkFusion-SAM31.zip.{index:03d}"
+        if part["name"] != name or part["url"] != (
+            "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/" + name
+        ):
+            raise ModelSetupError("Invalid SAM bundle part.")
+        status(f"SAM 3.1 part {index} of {len(parts)}")
+        paths.append(_download_file(part, cache / name, status))
+    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as output:
+        combined = Path(output.name)
+        try:
+            for path in paths:
+                with path.open("rb") as stream:
+                    shutil.copyfileobj(stream, output, 1024 * 1024)
+            output.close()
+            if not _verified(combined, expected, {}):
+                raise ModelSetupError("Combined SAM bundle checksum failed.")
+            combined.replace(archive)
+        finally:
+            output.close()
+            combined.unlink(missing_ok=True)
+    for path in paths:
+        path.unlink(missing_ok=True)
+    return archive
+
+
+def _download_file(manifest, archive, status):
     """Resume our own partial archive when the server supports byte ranges."""
     import requests
 
     expected = {"size": manifest["size_bytes"], "sha256": manifest["sha256"]}
-    archive = cache / "required-models.zip"
     if _verified(archive, expected, {}):
         return archive
-    partial = cache / "required-models.zip.part"
+    partial = archive.with_name(archive.name + ".part")
     if partial.is_symlink() or (partial.exists() and not partial.is_file()):
         raise ModelSetupError("Unsafe partial model download path.")
     received = partial.stat().st_size if partial.exists() else 0
@@ -141,7 +177,7 @@ def _download_bundle(manifest, cache, status):
             headers = {"Accept-Encoding": "identity"}
             if received:
                 headers["Range"] = f"bytes={received}-"
-            status(f"Downloading required SAM3/GroundingDINO bundle ({expected['size'] / 1e9:.2f} GB)...")
+            status(f"Downloading required SAM 3.1 bundle ({expected['size'] / 1e9:.2f} GB)...")
             with requests.get(manifest["url"], stream=True, timeout=(15, 30), headers=headers) as response:
                 response.raise_for_status()
                 if response.status_code == 206:
@@ -177,7 +213,7 @@ def _download_bundle(manifest, cache, status):
 
 
 def ensure_required_models(directory, *, manifest_path=None, source_directory=None, status=None):
-    """Install all four required checkpoints; reuse unchanged verified files."""
+    """Install required models and license; reuse unchanged verified files."""
     from filelock import FileLock
 
     status = status or (lambda message: None)
@@ -198,7 +234,12 @@ def ensure_required_models(directory, *, manifest_path=None, source_directory=No
             source_directory = Path(source_directory).resolve()
             for name in missing[:]:
                 source = source_directory / name
+                if name == "SAM-LICENSE.txt" and not source.exists():
+                    source = Path(__file__).with_name("SAM-LICENSE.txt")
                 if source.is_file() and not source.is_symlink():
+                    if name == "sam3.pt" and source.stat().st_size == 3_450_062_241:
+                        status("Skipping the older SAM3 checkpoint. Setup will download SAM 3.1.")
+                        continue
                     status("Importing and verifying " + name + "...")
                     with source.open("rb") as stream:
                         _install_stream(stream, directory / name, specs[name])

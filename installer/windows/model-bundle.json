@@ -1,21 +1,70 @@
 {
   "name": "DarkFusion-models.zip",
-  "url": "https://drive.usercontent.google.com/download?id=1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS&export=download&confirm=t",
-  "size_bytes": 3841463101,
-  "sha256": "2b26091fc94ce73a6ea1554d1e8cfe5dd3a5be9f0ea8a66a8ca32dec07fc9a5a",
-  "unpacked_size_bytes": 4144059918,
+  "size_bytes": 3502763432,
+  "sha256": "2597df6e9e8867dc6982b1cf0419978ba4d8b95096b76f09400b447d8c794ef6",
+  "unpacked_size_bytes": 3502763070,
   "files": [
     {
       "archive_path": "Sam/sam3.pt",
       "target_path": "app/UltraDarkFusion/Sam/sam3.pt",
-      "size_bytes": 3450062241,
-      "sha256": "9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e"
+      "size_bytes": 3502755717,
+      "sha256": "0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6"
     },
     {
-      "archive_path": "Sam/groundingdino_swint_ogc.pth",
-      "target_path": "app/UltraDarkFusion/Sam/groundingdino_swint_ogc.pth",
-      "size_bytes": 693997677,
-      "sha256": "3b3ca2563c77c69f651d7bd133e97139c186df06231157a64c507099c52bc799"
+      "archive_path": "Sam/SAM-LICENSE.txt",
+      "target_path": "app/UltraDarkFusion/Sam/SAM-LICENSE.txt",
+      "size_bytes": 7353,
+      "sha256": "4dea99bfaa016e21bc860d73f344236bd1e5c4977d1a9a8fd32f822b500ae1be"
+    }
+  ],
+  "parts": [
+    {
+      "name": "DarkFusion-SAM31.zip.001",
+      "size_bytes": 469762048,
+      "sha256": "32d4680fa6b4662b009dd09ecf056f63a76138cb79b00c6ee7dc5fefa92f1332",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.001"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.002",
+      "size_bytes": 469762048,
+      "sha256": "57ad58d50314ebaea8a2c331e8a6231e4144095a9cd5e19c1682e2cc6bccd1f7",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.002"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.003",
+      "size_bytes": 469762048,
+      "sha256": "386e839cb594341beefeda48dd4f7a415017fcaf0ef875bf16d7a7a50f88802e",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.003"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.004",
+      "size_bytes": 469762048,
+      "sha256": "8c914c364e4bf4332676acb9010f95f1d4d04c0405d4f1ce17c0be876df2f2cf",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.004"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.005",
+      "size_bytes": 469762048,
+      "sha256": "ccd4bfdcafc2395b90bdb6abe83399cfd40a735c3487ab2977eec060964595e4",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.005"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.006",
+      "size_bytes": 469762048,
+      "sha256": "94251f7b2cef1f79c6fe50ae06c44c4e39959f76105b1a3c61009caf35f25720",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.006"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.007",
+      "size_bytes": 469762048,
+      "sha256": "d56cf922d396a86cf9cc2219afca3e6453a722cce64c377c3a028cbeccb1f606",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.007"
+    },
+    {
+      "name": "DarkFusion-SAM31.zip.008",
+      "size_bytes": 214429096,
+      "sha256": "22ee1742c9025f69d32515beb2e00e92968145452dc3adecc94071a443e111f4",
+      "url": "https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/DarkFusion-SAM31.zip.008"
     }
   ]
 }

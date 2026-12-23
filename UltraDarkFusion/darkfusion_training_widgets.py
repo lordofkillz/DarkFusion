@@ -648,6 +648,102 @@ class TrainingHyperparametersWidget(QWidget):
                                  + ". Save to YAML to apply it to training.")
 
 
+def _training_metric_number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+class TrainingMetricSummary(QWidget):
+    """Latest completed-epoch scores and independently recorded best values."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.caption = QtWidgets.QLabel("Waiting for the first completed epoch.")
+        self.caption.setWordWrap(True)
+        layout.addWidget(self.caption)
+        self.grid = QtWidgets.QGridLayout()
+        self.grid.setSpacing(8)
+        layout.addLayout(self.grid)
+        self.cards = {}
+
+    def set_series(self, series, epochs=None):
+        series = list(series or [])[:8]
+        names = [str(item[0]) for item in series]
+        if list(self.cards) != names:
+            while self.grid.count():
+                item = self.grid.takeAt(0)
+                item.widget().deleteLater()
+            self.cards.clear()
+            for index, (name, _values, color) in enumerate(series):
+                frame = QtWidgets.QFrame()
+                frame.setObjectName("trainingScoreCard")
+                frame.setStyleSheet(
+                    "QFrame#trainingScoreCard {border: 1px solid palette(mid); border-radius: 6px;}"
+                )
+                box = QtWidgets.QVBoxLayout(frame)
+                box.setContentsMargins(10, 7, 10, 7)
+                box.setSpacing(3)
+                heading = QtWidgets.QLabel(str(name).replace("precision", "Precision").replace("recall", "Recall"))
+                value = QtWidgets.QLabel("—")
+                value.setStyleSheet("font-size: 22px; font-weight: 700;")
+                bar = QtWidgets.QProgressBar()
+                bar.setRange(0, 10000)
+                bar.setTextVisible(False)
+                bar.setFixedHeight(5)
+                qcolor = color if isinstance(color, QColor) else QColor(str(color))
+                bar.setStyleSheet(
+                    "QProgressBar {border: none; background: palette(mid); border-radius: 2px;}"
+                    f"QProgressBar::chunk {{background: {qcolor.name()}; border-radius: 2px;}}"
+                )
+                change = QtWidgets.QLabel()
+                best = QtWidgets.QLabel()
+                for label in (heading, change, best):
+                    label.setWordWrap(True)
+                for widget in (heading, value, bar, change, best):
+                    box.addWidget(widget)
+                self.grid.addWidget(frame, index // 4, index % 4)
+                self.cards[str(name)] = dict(frame=frame, value=value, bar=bar, change=change, best=best)
+        epochs = list(epochs or [])
+        count = max((len(values) for _name, values, _color in series), default=0)
+        epoch = epochs[-1] if epochs else count
+        self.caption.setText(
+            f"Latest completed epoch: {epoch} · Change vs previous epoch in percentage points (pp). Best is per metric."
+            if count else "Waiting for the first completed epoch."
+        )
+        for name, values, _color in series:
+            numbers = [_training_metric_number(value) for value in values]
+            card = self.cards[str(name)]
+            latest = numbers[-1] if numbers else None
+            previous = numbers[-2] if len(numbers) > 1 else None
+            card['value'].setText(f"{latest * 100:.2f}%" if latest is not None else "—")
+            card['bar'].setValue(round(max(0.0, min(1.0, latest or 0.0)) * 10000))
+            card['change'].setText(
+                f"{(latest - previous) * 100:+.2f} pp vs previous"
+                if latest is not None and previous is not None else "No previous value to compare"
+            )
+            available = [(value, index) for index, value in enumerate(numbers) if value is not None]
+            if available:
+                best_value = max(value for value, _index in available)
+                best_index = next(index for value, index in available if value == best_value)
+                best_epoch = epochs[best_index] if best_index < len(epochs) else best_index + 1
+                card['best'].setText(f"Best {best_value * 100:.2f}% · epoch {best_epoch}")
+            else:
+                card['best'].setText("No recorded best yet")
+            lower = str(name).lower()
+            explanation = (
+                "Precision: how many predictions match labeled objects." if "precision" in lower else
+                "Recall: how many labeled objects are detected." if "recall" in lower else
+                "mAP50–95: detection accuracy averaged over stricter box/mask overlap thresholds."
+                if "50-95" in lower else "mAP50: detection accuracy at 50% overlap."
+            )
+            card['frame'].setToolTip(explanation + "\nMeasured on this run's selected validation data.")
+
+
 class TrainingMetricsPlot(QWidget):
     def __init__(self, title="", parent=None, value_range=None):
         super().__init__(parent)
@@ -657,13 +753,26 @@ class TrainingMetricsPlot(QWidget):
         self.hidden_series = set()
         self._legend_hit_rects = []
         self._hovered_series = ""
+        self.epochs = []
+        self.focus_range = False
+        self.relative_loss = False
+        self._plot_rect = QRect()
+        self._hover_index = None
         self.setMinimumHeight(170)
         self.setMouseTracking(True)
-        self.setToolTip("Click a legend item to show or hide that metric. Right-click the legend to show all.")
+        self.setToolTip("Hover the plot for epoch values. Click a legend item to show or hide that metric. Right-click the legend to show all.")
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
-    def set_series(self, series, title=None, value_range=None):
+    def set_series(self, series, title=None, value_range=None, epochs=None):
         self.series = list(series or [])
+        count = max((len(item[1]) for item in self.series), default=0)
+        supplied = list(epochs or [])
+        self.epochs = [
+            (_training_metric_number(supplied[index]) if index < len(supplied) else None)
+            for index in range(count)
+        ]
+        self.epochs = [value if value is not None else index + 1 for index, value in enumerate(self.epochs)]
+        self._hover_index = None
         available = {str(item[0]) for item in self.series if item}
         self.hidden_series = {name for name in self.hidden_series if name in available}
         if title is not None:
@@ -671,6 +780,42 @@ class TrainingMetricsPlot(QWidget):
         if value_range is not None:
             self.value_range = value_range
         self.update()
+
+    def set_focus_range(self, enabled):
+        self.focus_range = bool(enabled)
+        self.update()
+
+    def set_relative_loss(self, enabled):
+        self.relative_loss = bool(enabled)
+        self.update()
+
+    def _display_series(self):
+        result = []
+        for name, values, color in self.series:
+            numeric = [_training_metric_number(value) for value in values]
+            if self.relative_loss:
+                first = next((value for value in numeric if value is not None), None)
+                numeric = [value / first * 100 if value is not None and first else None for value in numeric]
+            if any(value is not None for value in numeric):
+                result.append((str(name), numeric, color))
+        return result
+
+    def _y_limits(self, values):
+        if self.value_range and not self.focus_range:
+            return self.value_range
+        low, high = min(values), max(values)
+        padding = max((high - low) * .08, abs(high) * .0001, .0001)
+        low, high = low - padding, high + padding
+        if min(values) >= 0:
+            low = max(0.0, low)
+        if self.value_range:
+            low, high = max(self.value_range[0], low), min(self.value_range[1], high)
+        return low, max(high, low + .0001)
+
+    def _epoch_position(self, index):
+        if len(self.epochs) <= 1 or self.epochs[-1] <= self.epochs[0]:
+            return .5 if len(self.epochs) <= 1 else index / (len(self.epochs) - 1)
+        return (self.epochs[index] - self.epochs[0]) / (self.epochs[-1] - self.epochs[0])
 
     def mouseMoveEvent(self, event):
         hovered = ""
@@ -680,15 +825,36 @@ class TrainingMetricsPlot(QWidget):
                 break
         if hovered != self._hovered_series:
             self._hovered_series = hovered
-            self.setCursor(Qt.PointingHandCursor if hovered else Qt.ArrowCursor)
             self.update()
+        index = None
+        if not hovered and self.epochs and self._plot_rect.contains(event.pos()):
+            fraction = (event.pos().x() - self._plot_rect.left()) / max(1, self._plot_rect.width())
+            index = min(range(len(self.epochs)), key=lambda item: abs(self._epoch_position(item) - fraction))
+            lines = [f"Epoch {self.epochs[index]:g}"]
+            for name, values, _color in self._display_series():
+                if name not in self.hidden_series and index < len(values) and values[index] is not None:
+                    value = values[index]
+                    text = f"{value * 100:.3f}%" if self.value_range else f"{value:.5g}"
+                    if self.relative_loss:
+                        raw = next(item[1][index] for item in self.series if str(item[0]) == name)
+                        text = f"{raw} ({value:.2f}% of first)"
+                    lines.append(f"{name}: {text}")
+            QtWidgets.QToolTip.showText(event.globalPos(), "\n".join(lines), self)
+        else:
+            QtWidgets.QToolTip.hideText()
+        if index != self._hover_index:
+            self._hover_index = index
+            self.update()
+        self.setCursor(Qt.PointingHandCursor if hovered else Qt.CrossCursor if index is not None else Qt.ArrowCursor)
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
+        self._hover_index = None
+        QtWidgets.QToolTip.hideText()
         if self._hovered_series:
             self._hovered_series = ""
-            self.setCursor(Qt.ArrowCursor)
-            self.update()
+        self.setCursor(Qt.ArrowCursor)
+        self.update()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -712,6 +878,7 @@ class TrainingMetricsPlot(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         self._legend_hit_rects = []
+        self._plot_rect = QRect()
         rect = self.rect().adjusted(10, 8, -10, -10)
         painter.fillRect(rect, QColor(13, 17, 22))
         painter.setPen(QPen(QColor(52, 61, 71), 1))
@@ -722,9 +889,20 @@ class TrainingMetricsPlot(QWidget):
         painter.setFont(QFont(painter.font().family(), 9, QFont.Bold))
         painter.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter, self.title or "Metrics")
 
-        plot_rect = rect.adjusted(44, 38, -14, -42)
+        usable_series = self._display_series()
+        painter.setFont(QFont(painter.font().family(), 8))
+        legend_rows, legend_width = 1, 0
+        available_width = max(1, rect.width() - 88)
+        for name, _values, _color in usable_series:
+            width = max(94, painter.fontMetrics().horizontalAdvance(name) + 43)
+            if legend_width and legend_width + width > available_width:
+                legend_rows += 1
+                legend_width = 0
+            legend_width += width + 8
+        plot_rect = rect.adjusted(70, 38, -14, -(36 + legend_rows * 22))
         if plot_rect.width() < 20 or plot_rect.height() < 20:
             return
+        self._plot_rect = plot_rect
 
         painter.setPen(QPen(QColor(45, 52, 61), 1))
         for i in range(5):
@@ -732,25 +910,12 @@ class TrainingMetricsPlot(QWidget):
             painter.drawLine(plot_rect.left(), int(y), plot_rect.right(), int(y))
         painter.drawRect(plot_rect)
 
-        usable_series = []
-        all_values = []
-        for name, values, color in self.series:
-            numeric = []
-            for value in values or []:
-                try:
-                    numeric.append(float(value))
-                except Exception:
-                    numeric.append(None)
-            clean = [value for value in numeric if value is not None and math.isfinite(value)]
-            if clean:
-                usable_series.append((str(name), numeric, color))
-                if str(name) not in self.hidden_series:
-                    all_values.extend(clean)
-
         if not usable_series:
             painter.setPen(QColor(140, 151, 166))
             painter.setFont(QFont(painter.font().family(), 9))
-            painter.drawText(plot_rect, Qt.AlignCenter, "No results.csv data yet")
+            painter.drawText(plot_rect, Qt.AlignCenter,
+                             "Relative loss needs a nonzero first value. Select Actual values."
+                             if self.relative_loss and self.series else "No results.csv data yet")
             return
 
         visible_series = [
@@ -766,53 +931,59 @@ class TrainingMetricsPlot(QWidget):
             self._draw_metrics_legend(painter, rect, plot_rect, usable_series)
             return
 
-        if self.value_range:
-            y_min, y_max = self.value_range
-        else:
-            y_min, y_max = min(all_values), max(all_values)
-            if math.isclose(y_min, y_max):
-                y_min -= 1.0
-                y_max += 1.0
-            padding = (y_max - y_min) * 0.08
-            y_min -= padding
-            y_max += padding
-
-        if math.isclose(float(y_min), float(y_max)):
-            y_max = y_min + 1.0
+        all_values = [value for _name, values, _color in visible_series for value in values if value is not None]
+        y_min, y_max = self._y_limits(all_values)
 
         painter.setPen(QColor(140, 151, 166))
         painter.setFont(QFont(painter.font().family(), 8))
-        painter.drawText(QRect(rect.left() + 8, plot_rect.top() - 6, 34, 18), Qt.AlignRight | Qt.AlignVCenter, f"{y_max:.3g}")
-        painter.drawText(QRect(rect.left() + 8, plot_rect.bottom() - 10, 34, 18), Qt.AlignRight | Qt.AlignVCenter, f"{y_min:.3g}")
+        for tick in range(5):
+            value = y_max - (y_max - y_min) * tick / 4
+            text = f"{value * 100:.2f}%" if self.value_range else f"{value:.3g}{'%' if self.relative_loss else ''}"
+            y = plot_rect.top() + plot_rect.height() * tick / 4
+            painter.drawText(QRect(rect.left() + 5, round(y) - 9, 60, 18), Qt.AlignRight | Qt.AlignVCenter, text)
+        mode = "First value = 100%" if self.relative_loss else "Focused range" if self.focus_range else ""
+        painter.drawText(title_rect, Qt.AlignRight | Qt.AlignVCenter, mode)
+        if self.epochs:
+            indices = sorted({round((len(self.epochs) - 1) * tick / 4) for tick in range(5)})
+            for index in indices:
+                x = plot_rect.left() + plot_rect.width() * self._epoch_position(index)
+                painter.drawText(QRect(round(x) - 42, plot_rect.bottom() + 3, 84, 18),
+                                 Qt.AlignCenter, f"Epoch {self.epochs[index]:g}")
 
-        def point_at(index, value, count):
-            x = plot_rect.left() if count <= 1 else plot_rect.left() + (plot_rect.width() * index / (count - 1))
+        def point_at(index, value):
+            x = plot_rect.left() + plot_rect.width() * self._epoch_position(index)
             ratio = (float(value) - float(y_min)) / max(1e-9, float(y_max) - float(y_min))
             y = plot_rect.bottom() - (plot_rect.height() * max(0.0, min(1.0, ratio)))
             return QPointF(float(x), float(y))
 
         for name, values, color in visible_series[:8]:
             qcolor = color if isinstance(color, QColor) else QColor(str(color))
-            points = [
-                point_at(index, value, len(values))
-                for index, value in enumerate(values)
-                if value is not None and math.isfinite(float(value))
-            ]
-            if len(points) >= 2:
-                path = QPainterPath(points[0])
-                for point in points[1:]:
+            path = QPainterPath()
+            connected = False
+            painter.setPen(QPen(qcolor, 2))
+            for index, value in enumerate(values):
+                if value is None:
+                    connected = False
+                    continue
+                point = point_at(index, value)
+                if connected:
                     path.lineTo(point)
-                painter.setPen(QPen(qcolor, 2))
-                painter.drawPath(path)
-            elif len(points) == 1:
-                painter.setPen(QPen(qcolor, 4))
-                painter.drawPoint(points[0])
+                else:
+                    path.moveTo(point)
+                connected = True
+                painter.drawEllipse(point, 2, 2)
+            painter.drawPath(path)
+
+        if self._hover_index is not None and self._hover_index < len(self.epochs):
+            x = plot_rect.left() + plot_rect.width() * self._epoch_position(self._hover_index)
+            painter.setPen(QPen(QColor(180, 190, 205), 1, Qt.DashLine))
+            painter.drawLine(QPointF(x, plot_rect.top()), QPointF(x, plot_rect.bottom()))
 
         self._draw_metrics_legend(painter, rect, plot_rect, usable_series)
 
     def _draw_metrics_legend(self, painter, rect, plot_rect, series):
         legend_x = plot_rect.left()
-        legend_y = plot_rect.bottom() + 10
+        legend_y = plot_rect.bottom() + 27
         max_right = rect.right() - 8
         painter.setFont(QFont(painter.font().family(), 8))
         font_metrics = painter.fontMetrics()
@@ -822,7 +993,7 @@ class TrainingMetricsPlot(QWidget):
             hidden = name in self.hidden_series
             hovered = name == self._hovered_series
             text_width = font_metrics.horizontalAdvance(name)
-            item_width = max(94, min(190, text_width + 43))
+            item_width = max(94, text_width + 43)
             if legend_x + item_width > max_right and legend_x > plot_rect.left():
                 legend_x = plot_rect.left()
                 legend_y += 22
@@ -854,6 +1025,96 @@ class TrainingMetricsPlot(QWidget):
                 painter.drawLine(item_rect.left() + 33, y, item_rect.right() - 7, y)
 
             legend_x += item_width + 8
+
+
+class TrainingChartsWidget(QWidget):
+    """Training progress views, using the existing monitor and artifact callbacks."""
+
+    def __init__(self, preview_callback, open_callback, parent=None):
+        super().__init__(parent)
+        self._preview_callback = preview_callback
+        self._open_callback = open_callback
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+        panel = QtWidgets.QFrame()
+        panel.setObjectName("trainingDiagnosisPanel")
+        diagnosis = QtWidgets.QHBoxLayout(panel)
+        diagnosis.setContentsMargins(10, 8, 10, 8)
+        light = QtWidgets.QFrame()
+        light.setFixedSize(14, 14)
+        title = QtWidgets.QLabel("Waiting for metrics")
+        title.setMinimumWidth(130)
+        detail = QtWidgets.QLabel("No results.csv rows yet.")
+        detail.setWordWrap(True)
+        detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        for widget in (light, title, detail):
+            diagnosis.addWidget(widget, 1 if widget is detail else 0)
+        layout.addWidget(panel)
+        self.summary = TrainingMetricSummary()
+        layout.addWidget(self.summary)
+        toolbar = QtWidgets.QHBoxLayout()
+        self.focus_toggle = QtWidgets.QCheckBox("Focus score changes")
+        self.focus_toggle.setToolTip("Fit the score axis to visible metrics. Turn off for the full 0–100% scale.")
+        toolbar.addWidget(self.focus_toggle)
+        toolbar.addStretch(1)
+        toolbar.addWidget(QtWidgets.QLabel("Loss view"))
+        self.loss_mode = QtWidgets.QComboBox()
+        self.loss_mode.addItem("Actual values", False)
+        self.loss_mode.addItem("Relative to first epoch", True)
+        self.loss_mode.setToolTip("Relative view starts each loss at 100% so changes are comparable. Lower loss is better.")
+        toolbar.addWidget(self.loss_mode)
+        layout.addLayout(toolbar)
+        self.score_plot = TrainingMetricsPlot("mAP / Precision / Recall", value_range=(0.0, 1.0))
+        self.loss_plot = TrainingMetricsPlot("Training / Validation Loss")
+        layout.addWidget(self.score_plot, 1)
+        layout.addWidget(self.loss_plot, 1)
+        self.focus_toggle.toggled.connect(self.score_plot.set_focus_range)
+        self.focus_toggle.setChecked(True)
+        self.loss_mode.currentIndexChanged.connect(
+            lambda _index: self.loss_plot.set_relative_loss(self.loss_mode.currentData())
+        )
+        artifact_row = QtWidgets.QHBoxLayout()
+        self.artifact_combo = QtWidgets.QComboBox()
+        self.artifact_combo.setToolTip("Images from the active run: results, PR curves, confusion matrix and batch previews.")
+        self.preview_toggle = QtWidgets.QCheckBox("Show thumbnail")
+        self.open_button = QtWidgets.QPushButton("Open Viewer")
+        artifact_row.addWidget(QtWidgets.QLabel("Visual"))
+        artifact_row.addWidget(self.artifact_combo, 1)
+        artifact_row.addWidget(self.preview_toggle)
+        artifact_row.addWidget(self.open_button)
+        layout.addLayout(artifact_row)
+        self.artifact_preview = QtWidgets.QLabel("No visual artifact yet")
+        self.artifact_preview.setAlignment(Qt.AlignCenter)
+        self.artifact_preview.setFixedHeight(100)
+        self.artifact_preview.setMinimumWidth(0)
+        self.artifact_preview.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self.artifact_preview.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        self.artifact_preview.setCursor(Qt.PointingHandCursor)
+        self.artifact_preview.setProperty("preview_enabled", False)
+        self.artifact_preview.hide()
+        layout.addWidget(self.artifact_preview)
+        self.preview_toggle.toggled.connect(self._toggle_preview)
+        self.artifact_combo.currentIndexChanged.connect(lambda _index: self._refresh_preview())
+        self.open_button.clicked.connect(lambda _checked=False: self._open_selected())
+        self.artifact_preview.mouseDoubleClickEvent = lambda _event: self._open_selected()
+        self.widgets = dict(
+            diagnosis_panel=panel, diagnosis_light=light, diagnosis_title=title,
+            diagnosis_detail=detail, metric_summary=self.summary,
+            score_plot=self.score_plot, loss_plot=self.loss_plot,
+            artifact_combo=self.artifact_combo, artifact_preview=self.artifact_preview,
+        )
+
+    def _toggle_preview(self, enabled):
+        self.artifact_preview.setProperty("preview_enabled", bool(enabled))
+        self.artifact_preview.setVisible(bool(enabled))
+        self._refresh_preview()
+
+    def _refresh_preview(self):
+        self._preview_callback(self.artifact_combo, self.artifact_preview)
+
+    def _open_selected(self):
+        self._open_callback(self.artifact_combo.currentData())
 
 
 class TrainingBatchSpinBox(QtWidgets.QDoubleSpinBox):
@@ -1915,6 +2176,9 @@ def _training_eval_artifact_images(self, run_dir):
 def _training_eval_set_artifact_preview(self, combo, label):
     if combo is None or label is None or sip.isdeleted(combo) or sip.isdeleted(label):
         return
+    if label.property("preview_enabled") is False:
+        label.setPixmap(QPixmap())
+        return
     path = combo.currentData()
     if not path or not os.path.exists(path):
         label.setText("No visual artifact yet")
@@ -2205,12 +2469,17 @@ def _training_eval_refresh_run_widgets(
         )
 
     score_plot = widgets.get("score_plot")
+    epochs = [row.get("epoch", index + 1) for index, row in enumerate(rows)]
     if metrics_changed and score_plot is not None and not sip.isdeleted(score_plot):
-        score_plot.set_series(self._training_eval_metric_series(headers, rows, "score"), "mAP / Precision / Recall", value_range=(0.0, 1.0))
+        scores = self._training_eval_metric_series(headers, rows, "score")
+        score_plot.set_series(scores, "mAP / Precision / Recall", value_range=(0.0, 1.0), epochs=epochs)
+        summary = widgets.get("metric_summary")
+        if summary is not None and not sip.isdeleted(summary):
+            summary.set_series(scores, epochs=epochs)
 
     loss_plot = widgets.get("loss_plot")
     if metrics_changed and loss_plot is not None and not sip.isdeleted(loss_plot):
-        loss_plot.set_series(self._training_eval_metric_series(headers, rows, "loss"), "Tuning Trial / Validation Loss" if snapshot else "Training / Validation Loss")
+        loss_plot.set_series(self._training_eval_metric_series(headers, rows, "loss"), "Tuning Trial / Validation Loss" if snapshot else "Training / Validation Loss", epochs=epochs)
 
     tabs = widgets.get("tabs")
     artifact_combo = widgets.get("artifact_combo")

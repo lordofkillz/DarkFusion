@@ -35,7 +35,7 @@ Their licenses and the FFmpeg build/source details accompany the bundle.
 
 Setup verifies downloads by size and SHA-256. Interrupted downloads are cached
 on the selected drive and can resume. Runtime `.bin` release assets are managed
-by setup; do not assemble them yourself. SAM3 and GroundingDINO are installed
+by setup; do not assemble them yourself. SAM 3.1 and its license are installed
 automatically. Other feature-specific models download on first use; see
 [MODEL_SETUP.md](../MODEL_SETUP.md).
 

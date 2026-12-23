@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $requirementsPath = Join-Path $repoRoot "requirements.txt"
 $verifyScript = Join-Path $repoRoot "scripts\verify_install.py"
-$modelBundleUrl = "https://drive.google.com/file/d/1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS/view?usp=sharing"
+$modelBundleUrl = "https://github.com/lordofkillz/DarkFusion/releases/tag/sam-3.1-weights"
 
 function Find-Conda {
     $command = Get-Command conda.exe -ErrorAction SilentlyContinue
@@ -102,7 +102,7 @@ Write-Host "UltraDarkFusion installation completed."
 Write-Host "Launch it with run_darkfusion.bat."
 if (-not $SkipModels) {
     Write-Host ""
-    Write-Host "Required for complete SAM3 and GroundingDINO functionality:"
+    Write-Host "Required for complete SAM 3.1 functionality:"
     Write-Host $modelBundleUrl
     Write-Host "Extract the downloaded Sam folder into:"
     Write-Host (Join-Path $repoRoot "UltraDarkFusion")

@@ -124,6 +124,40 @@ function Receive-Part($Part, [int]$Number, [int]$Total, [string]$Label = 'applic
     }
 }
 
+function Receive-Archive([string]$Name, $Parts, [long]$Size, [string]$Hash, [string]$Label) {
+    $payload = Join-Path $cache $Name
+    if (-not (Test-Download $payload ([long]$Size) ([string]$Hash))) {
+        $downloaded = @()
+        $index = 0
+        foreach ($part in $Parts) {
+            $index++
+            $downloaded += Receive-Part $part $index @($Parts).Count $Label
+        }
+        Write-DownloadLog "STAGE: Preparing downloaded $Label"
+        $combined = $payload + '.partial'
+        Assert-Unlinked $combined
+        $output = [IO.File]::Open($combined, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            foreach ($partFile in $downloaded) {
+                $input = [IO.File]::OpenRead($partFile)
+                try { $input.CopyTo($output) } finally { $input.Dispose() }
+            }
+        }
+        finally { $output.Dispose() }
+        if (-not (Test-Download $combined ([long]$Size) ([string]$Hash))) {
+            throw 'The complete download could not be verified. Run setup again.'
+        }
+        if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Force }
+        Move-Item -LiteralPath $combined -Destination $payload
+    }
+    # Free the separate chunks after verifying the assembled archive.
+    foreach ($part in $Parts) {
+        $path = Join-Path $cache ([string]$part.name)
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Assert-Unlinked $path; Remove-Item -LiteralPath $path -Force }
+    }
+    return $payload
+}
+
 try {
     if ($InstallDirectory -notmatch '^[A-Za-z]:[\\/]' -or $LogPath -notmatch '^[A-Za-z]:[\\/]') {
         throw 'Choose a full folder path on a local drive.'
@@ -168,12 +202,24 @@ try {
     if ($partTotal -ne [long]$manifest.payload.archive_size_bytes) { throw 'The download package size is invalid.' }
     $models = $manifest.models
     if ($models.name -cne 'DarkFusion-models.zip' -or
-        $models.url -cne 'https://drive.usercontent.google.com/download?id=1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS&export=download&confirm=t' -or
+        @($models.parts).Count -eq 0 -or
         $models.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
         [long]$models.size_bytes -le 0 -or [long]$models.unpacked_size_bytes -le 0 -or
         @($models.files).Count -ne 2) {
         throw 'The installer contains invalid model download information. Download the installer again.'
     }
+    [long]$modelTotal = 0
+    $index = 0
+    foreach ($part in $models.parts) {
+        $index++
+        $name = 'DarkFusion-SAM31.zip.{0:D3}' -f $index
+        if ($part.name -cne $name -or $part.url -cne ("https://github.com/lordofkillz/DarkFusion/releases/download/sam-3.1-weights/" + $name) -or
+            $part.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or [long]$part.size_bytes -le 0 -or [long]$part.size_bytes -ge 2GB) {
+            throw 'Invalid SAM download part.'
+        }
+        $modelTotal += [long]$part.size_bytes
+    }
+    if ($modelTotal -ne [long]$models.size_bytes) { throw 'Invalid SAM download size.' }
     $parent = [IO.Path]::GetDirectoryName($InstallDirectory)
     $cacheBase = Join-Path $parent '.DarkFusion-Setup-Cache'
     $cache = Join-Path $cacheBase ([string]$manifest.payload.sha256).ToLowerInvariant()
@@ -194,39 +240,10 @@ try {
     $client = New-Object Net.Http.HttpClient
     $client.Timeout = [TimeSpan]::FromMinutes(5)
     $client.DefaultRequestHeaders.UserAgent.ParseAdd(('DarkFusionSetup/{0}' -f $manifest.payload.version))
-    $payload = Join-Path $cache 'payload.zip'
-    if (-not (Test-Download $payload ([long]$manifest.payload.archive_size_bytes) ([string]$manifest.payload.sha256))) {
-        $downloaded = @()
-        $index = 0
-        foreach ($part in $manifest.parts) {
-            $index++
-            $downloaded += Receive-Part $part $index @($manifest.parts).Count
-        }
-        Write-DownloadLog 'STAGE: Preparing downloaded application files'
-        $combined = $payload + '.partial'
-        Assert-Unlinked $combined
-        $output = [IO.File]::Open($combined, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try {
-            foreach ($partFile in $downloaded) {
-                $input = [IO.File]::OpenRead($partFile)
-                try { $input.CopyTo($output) } finally { $input.Dispose() }
-            }
-        }
-        finally { $output.Dispose() }
-        if (-not (Test-Download $combined ([long]$manifest.payload.archive_size_bytes) ([string]$manifest.payload.sha256))) {
-            throw 'The complete download could not be verified. Run setup again.'
-        }
-        if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Force }
-        Move-Item -LiteralPath $combined -Destination $payload
-    }
-    # Free the separate chunks after verifying the assembled archive.
-    foreach ($part in $manifest.parts) {
-        $path = Join-Path $cache ([string]$part.name)
-        if (Test-Path -LiteralPath $path -PathType Leaf) { Assert-Unlinked $path; Remove-Item -LiteralPath $path -Force }
-    }
+    $payload = Receive-Archive 'payload.zip' $manifest.parts $manifest.payload.archive_size_bytes $manifest.payload.sha256 'application files'
     # Finish every download before creating the installation destination so an
     # interrupted model download can resume without leaving a partial app.
-    $modelPackage = Receive-Part $models 1 1 'SAM3 and GroundingDINO models'
+    $modelPackage = Receive-Archive $models.name $models.parts $models.size_bytes $models.sha256 'SAM 3.1 model'
     $payloadManifest = Join-Path $cache 'payload.json'
     Assert-Unlinked $payloadManifest
     [IO.File]::WriteAllText($payloadManifest, ($manifest.payload | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))

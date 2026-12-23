@@ -77,6 +77,23 @@ def ensure_sam_model_loaded(self):
             return False
 
 
+def create_sam_semantic_predictor(path, device, imgsz, *, half, confidence):
+    """Construct a text-prompt predictor owned by the calling worker or editor."""
+    from ultralytics.models.sam import SAM3SemanticPredictor
+
+    overrides = dict(conf=confidence, iou=.70, task="segment", mode="predict",
+                     model=str(path), imgsz=int(math.ceil(imgsz / 14.0) * 14),
+                     device=device, save=False, verbose=False)
+    if half and str(device).startswith("cuda"):
+        overrides["quantize"] = 16
+    predictor = SAM3SemanticPredictor(overrides=overrides)
+    predictor.setup_model()
+    # Older Ultralytics semantic models omit the normal logit threshold.
+    if not hasattr(predictor.model, "mask_threshold"):
+        predictor.model.mask_threshold = 0.0
+    return predictor
+
+
 def ensure_sam_semantic_predictor_loaded(self, imgsz=None):
     """Lazily create the SAM3 text-prompt predictor used by polygon Snap only."""
     if not gpu_model_allowed(self, "sam_semantic"):
@@ -108,41 +125,12 @@ def ensure_sam_semantic_predictor_loaded(self, imgsz=None):
             return None
 
         try:
-            from ultralytics.models.sam import SAM3SemanticPredictor
-
-            semantic_imgsz = int(math.ceil(self._sam_imgsz(imgsz) / 14.0) * 14)
-            overrides = {
-                "conf": 0.15,
-                "iou": 0.70,
-                "task": "segment",
-                "mode": "predict",
-                "model": sam_path,
-                "imgsz": semantic_imgsz,
-                "device": self._sam_device(),
-                "save": False,
-                "verbose": False,
-            }
-            if self._sam_half_enabled() and str(overrides["device"]).startswith("cuda"):
-                overrides["quantize"] = 16
-
-            predictor = SAM3SemanticPredictor(overrides=overrides)
-            # Ultralytics 8.4.113's SAM3SemanticPredictor thresholds mask
-            # logits with model.mask_threshold, but SAM3SemanticModel does not
-            # define that otherwise-standard SAM attribute.  Initialize the
-            # model here and supply the normal SAM logit threshold without
-            # patching the installed package.
-            predictor.setup_model()
-            if not hasattr(predictor.model, "mask_threshold"):
-                predictor.model.mask_threshold = 0.0
-                logger.info(
-                    "Applied SAM3 semantic mask-threshold compatibility fix."
-                )
+            predictor = create_sam_semantic_predictor(
+                sam_path, self._sam_device(), self._sam_imgsz(imgsz),
+                half=self._sam_half_enabled(), confidence=.15)
             self.sam_semantic_snap_predictor = predictor
             self._sam_semantic_snap_model_path = sam_path
-            logger.info(
-                "Initialized SAM3 semantic predictor for polygon Snap (imgsz=%s).",
-                overrides["imgsz"],
-            )
+            logger.info("Initialized SAM3 semantic predictor for polygon Snap.")
             return predictor
         except Exception as e:
             logger.warning("Could not initialize semantic polygon Snap: %s", e)
@@ -460,9 +448,15 @@ def polygon_guide_mask(self, normalized_points, img_width, img_height):
         return None
 
 
-def select_sam_mask_for_polygon(self, mask, guide_mask, min_overlap_ratio=0.03):
+def select_sam_mask_for_polygon(
+    self, mask, guide_mask, min_overlap_ratio=0.03, include_guide_components=False
+):
     """
         Select the SAM component that best agrees with a hand-drawn polygon.
+
+        Manual segmentation Snap may also retain other mask components that
+        intersect the same guide. The caller can then bridge those fragments
+        into one polygon; propagation keeps the single-component default.
 
         The guide is deliberately used after the bbox-prompt prediction: this
         prevents a larger nearby object from winning merely because it produced
@@ -507,6 +501,7 @@ def select_sam_mask_for_polygon(self, mask, guide_mask, min_overlap_ratio=0.03):
         best_label = None
         best_score = -1.0
         best_overlap = 0
+        guide_overlapping_labels = []
 
         for label in range(1, component_count):
             component_area = int(stats[label, cv2.CC_STAT_AREA])
@@ -517,6 +512,8 @@ def select_sam_mask_for_polygon(self, mask, guide_mask, min_overlap_ratio=0.03):
             overlap = int(np.count_nonzero(component & (guide > 0)))
             if overlap <= 0:
                 continue
+            if include_guide_components:
+                guide_overlapping_labels.append(label)
 
             guide_coverage = overlap / max(1, guide_area)
             component_precision = overlap / max(1, component_area)
@@ -551,7 +548,12 @@ def select_sam_mask_for_polygon(self, mask, guide_mask, min_overlap_ratio=0.03):
             )
             return None
 
-        selected = (labels == best_label).astype(np.uint8)
+        selected_labels = [best_label]
+        if include_guide_components:
+            selected_labels.extend(
+                label for label in guide_overlapping_labels if label != best_label
+            )
+        selected = np.isin(labels, selected_labels).astype(np.uint8)
 
         # Keep useful boundary expansion, but cut off a connected mask that
         # travels far beyond the shape the user actually traced.
@@ -603,13 +605,16 @@ def sam_snap_class_polygon_to_mask(
     class_name,
     guide_mask,
     imgsz=1036,
+    include_guide_components=False,
 ):
     """
         Use the current dropdown class as a SAM3 concept prompt for polygon Snap.
 
         This helper is intentionally called only by SegmentationDrawer's Snap
         finalize path.  The rough polygon selects the intended instance from the
-        semantic candidates and constrains distant mask spill.
+        semantic candidates and constrains distant mask spill. Manual drawing
+        can retain guide-overlapping components so the final snap can bridge
+        visible body fragments; propagation leaves that behavior disabled.
         """
     prompt = self.sam_text_prompt_for_class(class_name)
     if not prompt or image_np is None or guide_mask is None:
@@ -680,7 +685,11 @@ def sam_snap_class_polygon_to_mask(
                         interpolation=cv2.INTER_NEAREST,
                     )
 
-                selected = self.select_sam_mask_for_polygon(candidate, guide)
+                selected = self.select_sam_mask_for_polygon(
+                    candidate,
+                    guide,
+                    include_guide_components=include_guide_components,
+                )
                 if selected is None:
                     continue
 
@@ -825,6 +834,56 @@ def mask_to_bbox_rect(self, mask):
         return None
 
 
+def _bridge_mask_components_shortest(mask):
+    """Connect binary-mask islands with exact nearest-pixel one-pixel lines."""
+    binary = np.asarray(mask)
+    if binary.ndim > 2:
+        binary = binary.squeeze()
+    if binary.ndim != 2 or binary.size == 0:
+        return None
+    binary = np.ascontiguousarray(binary > 0, dtype=np.uint8)
+    component_count, component_labels, stats, _ = cv2.connectedComponentsWithStats(
+        binary, connectivity=8
+    )
+    if component_count <= 2:
+        return binary
+
+    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    connected = np.ascontiguousarray(component_labels == largest, dtype=np.uint8)
+    height, width = binary.shape
+    while np.any((binary != 0) & (connected == 0)):
+        distance_source = np.ones((height, width), dtype=np.uint8)
+        distance_source[connected != 0] = 0
+        distances = cv2.distanceTransform(
+            distance_source, cv2.DIST_L2, cv2.DIST_MASK_PRECISE
+        )
+        remaining = np.flatnonzero((binary != 0) & (connected == 0))
+        target_index = int(remaining[int(np.argmin(distances.ravel()[remaining]))])
+        end_x, end_y = target_index % width, target_index // width
+        radius = int(np.ceil(float(distances[end_y, end_x]))) + 1
+        x0, x1 = max(0, end_x - radius), min(width, end_x + radius + 1)
+        y0, y1 = max(0, end_y - radius), min(height, end_y + radius + 1)
+        source_y, source_x = np.nonzero(connected[y0:y1, x0:x1])
+        if not len(source_x):
+            return None
+        source_x = source_x + x0
+        source_y = source_y + y0
+        squared = (source_x - end_x) ** 2 + (source_y - end_y) ** 2
+        nearest = int(np.argmin(squared))
+        start = (int(source_x[nearest]), int(source_y[nearest]))
+        end = (int(end_x), int(end_y))
+
+        bridge = np.zeros((height, width), dtype=np.uint8)
+        cv2.line(bridge, start, end, 1, 1, cv2.LINE_8)
+        connected[bridge != 0] = 1
+        component_id = int(component_labels[end_y, end_x])
+        if component_id <= 0:
+            return None
+        connected[component_labels == component_id] = 1
+
+    return connected
+
+
 def mask_to_polygon_points(
     self,
     mask,
@@ -833,6 +892,7 @@ def mask_to_polygon_points(
     epsilon_ratio=0.0008,
     max_points=300,
     preserve_thin=False,
+    preserve_bridges=False,
 ):
     """
         Convert binary mask to normalized Ultralytics YOLO segmentation points.
@@ -861,11 +921,15 @@ def mask_to_polygon_points(
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
         if not preserve_thin:
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        if preserve_bridges:
+            mask = _bridge_mask_components_shortest(mask)
+            if mask is None or not np.any(mask):
+                return []
 
         contours, _ = cv2.findContours(
             mask,
             cv2.RETR_EXTERNAL,
-            cv2.CHAIN_APPROX_NONE
+            cv2.CHAIN_APPROX_SIMPLE if preserve_bridges else cv2.CHAIN_APPROX_NONE,
         )
 
         if not contours:
@@ -878,7 +942,7 @@ def mask_to_polygon_points(
 
         perimeter = cv2.arcLength(contour, True)
         epsilon = max(1.0, epsilon_ratio * perimeter)
-        approx = cv2.approxPolyDP(contour, epsilon, True)
+        approx = contour if preserve_bridges else cv2.approxPolyDP(contour, epsilon, True)
 
         if approx is None or len(approx) < 3:
             return []
@@ -904,7 +968,7 @@ def mask_to_polygon_points(
         if len(cleaned) < 3:
             return []
 
-        if len(cleaned) > max_points:
+        if len(cleaned) > max_points and not preserve_bridges:
             step = max(1, int(math.ceil(len(cleaned) / max_points)))
             cleaned = cleaned[::step]
 
@@ -1172,17 +1236,28 @@ def obb_to_mask(self, obb, img_width, img_height):
     return mask.astype(bool)
 
 
-def get_polygon_from_mask(self, mask, simplify=True, epsilon_factor=0.001):
+def get_polygon_from_mask(
+    self, mask, simplify=True, epsilon_factor=0.001, bridge_components=False
+):
     try:
         if mask is None or not isinstance(mask, np.ndarray):
             return []
-        mask_u8 = (mask > 0).astype(np.uint8) * 255
-        contours, _ = cv2.findContours(mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        binary_mask = (mask > 0).astype(np.uint8)
+        if bridge_components:
+            binary_mask = _bridge_mask_components_shortest(binary_mask)
+            if binary_mask is None or not np.any(binary_mask):
+                return []
+        mask_u8 = binary_mask * 255
+        contours, _ = cv2.findContours(
+            mask_u8,
+            cv2.RETR_EXTERNAL,
+            cv2.CHAIN_APPROX_SIMPLE if bridge_components else cv2.CHAIN_APPROX_NONE,
+        )
         if not contours:
             return []
 
         contour = max(contours, key=cv2.contourArea)
-        if simplify:
+        if simplify and not bridge_components:
             epsilon = epsilon_factor * cv2.arcLength(contour, True)
             contour = cv2.approxPolyDP(contour, epsilon, True)
         return contour.reshape(-1, 2).tolist()
@@ -1199,11 +1274,51 @@ def _contour_from_mask(self, mask):
     return max(contours, key=cv2.contourArea)
 
 
-def _seg_line_from_mask(self, class_id, mask, img_width, img_height):
+def _seg_line_from_mask(
+    self, class_id, mask, img_width, img_height, bridge_components=False
+):
+    if bridge_components:
+        return bridged_segment_line(class_id, mask, img_width, img_height)
     contour = self._contour_from_mask(mask)
     if contour is None:
         return None
-    seg_points = contour.reshape(-1, 2)
+    return _segment_row(class_id, contour.reshape(-1, 2), img_width, img_height)
+
+
+def bridged_segment_line(class_id, mask, img_width, img_height):
+    """One visible instance per row, including islands and enclosed occlusions."""
+    binary = _bridge_mask_components_shortest(mask)
+    if binary is None or not np.any(binary):
+        return None
+    contours, _ = cv2.findContours(binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    points = contours[0].reshape(-1, 2)
+    if len(contours) > 1:
+        # An external contour alone fills the sight/window inside the body.
+        # Walk each hole and return on the same edge. With left-to-right
+        # processing the nearest boundary to its left has already been visited.
+        contours, _ = cv2.findContours(binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        points = contours[0].reshape(-1, 2)
+        for hole in sorted(contours[1:], key=lambda c: c[:, 0, 0].min()):
+            ring = hole.reshape(-1, 2)
+            start = int(np.argmin(ring[:, 0]))
+            x, y = ring[start]
+            indices = np.flatnonzero((points[:, 1] == y) & (points[:, 0] <= x))
+            if not indices.size:
+                raise ValueError("No visible path to the inner contour.")
+            pos = int(indices[np.argmax(points[indices, 0])])
+            points = np.concatenate((points[:pos+1], ring[start:], ring[:start+1], points[pos:]))
+        # Remove collinear steps only if the exact raster survives.
+        compact = cv2.approxPolyDP(points, 0, True).reshape(-1, 2)
+        for path in (compact, points):
+            if np.array_equal(cv2.fillPoly(np.zeros_like(binary), [path], 1), binary):
+                points = path
+                break
+        else:
+            raise ValueError("Could not preserve the mask's inner contours.")
+    return _segment_row(class_id, points, img_width, img_height)
+
+
+def _segment_row(class_id, seg_points, img_width, img_height):
     # Four polygon points serialize to the same token count as a YOLO OBB.
     # Add one harmless collinear midpoint so the saved segmentation remains
     # unambiguous even when it is later opened outside Segmentation mode.

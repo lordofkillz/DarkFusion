@@ -7,7 +7,7 @@ import time
 import cv2
 import numpy as np
 from PyQt5.QtCore import QPointF, QRectF, QTimer, Qt
-from PyQt5.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPen, QPolygonF
+from PyQt5.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt5.QtWidgets import (
     QGraphicsEllipseItem, QGraphicsItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsPolygonItem,
     QGraphicsRectItem, QGraphicsTextItem,
@@ -584,7 +584,7 @@ class BoxVertexHandle(QGraphicsEllipseItem):
 
 
 class KeypointHandle(QGraphicsEllipseItem):
-    """A visible pose point that can be dragged without entering an edit mode."""
+    """A pose dot with a separate, larger invisible picking area."""
 
     def __init__(self, drawer, index, radius, color, visibility):
         hit_radius = max(4.0, float(radius))
@@ -609,6 +609,17 @@ class KeypointHandle(QGraphicsEllipseItem):
             fill = QColor(self.color)
             fill.setAlpha(245)
             self.setBrush(QBrush(fill))
+
+    def paint(self, painter, option, widget=None):
+        # The inherited ellipse describes the generous picking area. Painting
+        # it made every small dot at least eight image pixels across, ignoring
+        # the dot-size control and obscuring neighboring joints on small bodies.
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(self.pen())
+        painter.setBrush(self.brush())
+        painter.drawEllipse(QPointF(), self.radius, self.radius)
+        painter.restore()
 
     def hoverEnterEvent(self, event):
         self._apply_style(True)
@@ -1007,7 +1018,15 @@ class SegmentationDrawer(QGraphicsPolygonItem):
         self.class_id = class_id if class_id is not None else main_window.get_current_class_id()
         self.unique_id = unique_id
         self.file_name = file_name if file_name else main_window.current_file
-        self.points = points if isinstance(points, list) else []
+        # Imported polygon vertices are annotation data, including subpixel
+        # coordinates and doubled bridges around holes/disconnected regions.
+        # Loading or displaying an item must not quantize or simplify them.
+        self.points = [tuple(point) for point in points] if isinstance(points, list) else []
+        self._edit_original_points = None
+        self._syncing_vertex_handles = False
+        self._pixel_geometry_key = None
+        self._pixel_geometry_cache = None
+        self._pixel_image_size = graphics_image_dimensions(self, fallback_to_scene=False)
 
         self.edit_mode = False
         self.vertex_handles = []
@@ -1023,8 +1042,6 @@ class SegmentationDrawer(QGraphicsPolygonItem):
 
         self.flash_color = QColor(255, 0, 0)
         self.alternate_flash_color = QColor(0, 0, 255)
-
-        self.simplify_points()
 
         self.polygon = QPolygonF(self._build_scene_points(self.points))
         self.setPolygon(self.polygon)
@@ -1162,6 +1179,7 @@ class SegmentationDrawer(QGraphicsPolygonItem):
             return point
 
     def _rebuild_polygon_from_points(self):
+        self._pixel_image_size = graphics_image_dimensions(self, fallback_to_scene=False)
         self.polygon = QPolygonF(self._build_scene_points(self.points))
         self.setPolygon(self.polygon)
         self.update_class_name_item()
@@ -1174,20 +1192,29 @@ class SegmentationDrawer(QGraphicsPolygonItem):
             self.scene().removeItem(handle)
         self.vertex_handles = []
 
-        for idx, pt in enumerate(self.polygon):
-            handle = VertexHandle(self, idx)
-            handle.setPos(self.mapToScene(pt))
-            handle.setCursor(Qt.OpenHandCursor)
-            self.scene().addItem(handle)
-            self.vertex_handles.append(handle)
+        self._syncing_vertex_handles = True
+        try:
+            for idx, pt in enumerate(self.polygon):
+                handle = VertexHandle(self, idx)
+                handle.setPos(self.mapToScene(pt))
+                handle.setCursor(Qt.OpenHandCursor)
+                self.scene().addItem(handle)
+                self.vertex_handles.append(handle)
+        finally:
+            self._syncing_vertex_handles = False
 
     def _sync_vertex_handles(self):
         if not self.vertex_handles:
             return
 
-        for idx, handle in enumerate(self.vertex_handles):
-            if idx < len(self.polygon):
-                handle.setPos(self.mapToScene(self.polygon[idx]))
+        syncing = self._syncing_vertex_handles
+        self._syncing_vertex_handles = True
+        try:
+            for idx, handle in enumerate(self.vertex_handles):
+                if idx < len(self.polygon):
+                    handle.setPos(self.mapToScene(self.polygon[idx]))
+        finally:
+            self._syncing_vertex_handles = syncing
 
     def start_flashing(self, interval=100, duration=1000):
         """
@@ -1487,6 +1514,7 @@ class SegmentationDrawer(QGraphicsPolygonItem):
             self.finalize_edit_mode()
 
     def simplify_points(self, min_distance=6, angle_threshold=130):
+        """Explicit geometry reduction; never run as a display/edit side effect."""
         if len(self.points) < 3:
             return
 
@@ -1532,10 +1560,95 @@ class SegmentationDrawer(QGraphicsPolygonItem):
         self.points = [(pt[0] / img_width, pt[1] / img_height) for pt in simplified_pts]
 
     def enter_edit_mode(self):
+        if self.edit_mode:
+            return
+        self._edit_original_points = tuple(self.points)
         self.edit_mode = True
-        self.simplify_points()
         self._rebuild_polygon_from_points()
         self._rebuild_vertex_handles()
+
+    def boundingRect(self):
+        # Integer raster pixels extend up to one pixel beyond polygon vertices.
+        return super().boundingRect().adjusted(-1, -1, 1, 1)
+
+    def shape(self):
+        geometry = self._pixel_geometry()
+        return QPainterPath(geometry["shape"]) if geometry is not None else super().shape()
+
+    def _pixel_geometry(self):
+        """Rasterize stored vertices like Ultralytics polygon2mask (ratio 1).
+
+        Keep the cache cropped to this instance rather than retaining another
+        full-frame mask/image per annotation. The normalized vertices remain
+        the only editable geometry; neither painting nor hit testing changes them.
+        """
+        width, height = self._pixel_image_size
+        if width <= 0 or height <= 0:
+            width, height = graphics_image_dimensions(self, fallback_to_scene=False)
+        points = getattr(self, "points", ())
+        if width <= 0 or height <= 0 or len(points) < 3:
+            return None
+        key = (width, height, tuple(points))
+        if key == self._pixel_geometry_key:
+            return self._pixel_geometry_cache
+        self._pixel_geometry_key = key
+        self._pixel_geometry_cache = None
+        values = np.asarray(points, dtype=np.float64)
+        if values.ndim != 2 or values.shape[1] != 2 or not np.isfinite(values).all():
+            return None
+        # Match the training rasterizer's truncation, not rounded vector edges.
+        pixels = (values * [width, height]).astype(np.int32)
+        left = max(0, int(pixels[:, 0].min()))
+        top = max(0, int(pixels[:, 1].min()))
+        right = min(width, int(pixels[:, 0].max()) + 1)
+        bottom = min(height, int(pixels[:, 1].max()) + 1)
+        if right <= left or bottom <= top:
+            return None
+        mask = np.zeros((bottom-top, right-left), np.uint8)
+        cv2.fillPoly(mask, [pixels - [left, top]], 255)
+        body = mask != 0
+        shape = QPainterPath()
+        shape.setFillRule(Qt.WindingFill)
+        boundary = QPainterPath()
+
+        def runs(row):
+            changes = np.diff(np.r_[0, row.astype(np.int8), 0])
+            return zip(np.flatnonzero(changes == 1), np.flatnonzero(changes == -1))
+
+        for y in np.flatnonzero(body.any(axis=1)):
+            for start, end in runs(body[y]):
+                shape.addRect(left + int(start), top + int(y), int(end-start), 1)
+
+        padded = np.pad(body, 1)
+        edges = (
+            (body & ~padded[:-2, 1:-1], False, 0),
+            (body & ~padded[2:, 1:-1], False, 1),
+            ((body & ~padded[1:-1, :-2]).T, True, 0),
+            ((body & ~padded[1:-1, 2:]).T, True, 1),
+        )
+        for edge, vertical, offset in edges:
+            for row in np.flatnonzero(edge.any(axis=1)):
+                for start, end in runs(edge[row]):
+                    if vertical:
+                        boundary.moveTo(left + int(row) + offset, top + int(start))
+                        boundary.lineTo(left + int(row) + offset, top + int(end))
+                    else:
+                        boundary.moveTo(left + int(start), top + int(row) + offset)
+                        boundary.lineTo(left + int(end), top + int(row) + offset)
+        self._pixel_geometry_cache = dict(mask=mask, left=left, top=top,
+            shape=shape, boundary=boundary, color=None, image=None)
+        return self._pixel_geometry_cache
+
+    def _pixel_fill_image(self, geometry, color):
+        if geometry["color"] != color.rgba():
+            mask = geometry["mask"]
+            rgba = np.empty((*mask.shape, 4), np.uint8)
+            rgba[:, :, :3] = [color.red(), color.green(), color.blue()]
+            rgba[:, :, 3] = np.where(mask, color.alpha(), 0)
+            geometry["image"] = QImage(rgba.data, mask.shape[1], mask.shape[0],
+                rgba.strides[0], QImage.Format_RGBA8888).copy()
+            geometry["color"] = color.rgba()
+        return geometry["image"]
 
     def paint(self, painter, option, widget=None):
         """
@@ -1576,9 +1689,29 @@ class SegmentationDrawer(QGraphicsPolygonItem):
         self._base_color = base_color
         self._outline_color = outline_color
 
-        painter.setBrush(QBrush(fill_color))
-        painter.setPen(annotation_pen(self, outline_color, outline_width))
-        painter.drawPolygon(self.polygon)
+        geometry = self._pixel_geometry()
+        if geometry is None:
+            # A manually drawn, unfinished line has no filled mask yet.
+            painter.setBrush(QBrush(fill_color))
+            painter.setPen(annotation_pen(self, outline_color, outline_width))
+            painter.drawPolygon(self.polygon)
+            return
+        painter.save()
+        try:
+            # Hard pixel cells must stay hard at native size and while zooming.
+            painter.setRenderHint(QPainter.Antialiasing, False)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
+            if fill_color.alpha():
+                painter.drawImage(QPointF(geometry["left"], geometry["top"]),
+                    self._pixel_fill_image(geometry, fill_color))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(annotation_pen(self, outline_color, outline_width))
+            # The cosmetic outline is a display aid, not an enlarged mask.
+            # Keep it inside the labeled pixels, including at high zoom.
+            painter.setClipPath(geometry["shape"], Qt.IntersectClip)
+            painter.drawPath(geometry["boundary"])
+        finally:
+            painter.restore()
 
     def refresh_drawing_style(self):
         radius = annotation_handle_radius(self)
@@ -1596,14 +1729,11 @@ class SegmentationDrawer(QGraphicsPolygonItem):
 
         self._rebuild_polygon_from_points()
 
-        refined = self._try_sam_refine_segmentation(
+        self._try_sam_refine_segmentation(
             epsilon_ratio=0.0008,
             max_points=300
         )
-
-        if not refined:
-            self.simplify_points()
-            self._rebuild_polygon_from_points()
+        self._rebuild_polygon_from_points()
 
         if len(self.points) < 3:
             logger.warning("Segmentation produced too few points after cleanup. Removing item.")
@@ -1642,13 +1772,18 @@ class SegmentationDrawer(QGraphicsPolygonItem):
 
         self._rebuild_polygon_from_points()
 
-        refined = self._try_sam_refine_segmentation(
-            epsilon_ratio=0.0008,
-            max_points=300
+        changed = (
+            self._edit_original_points is None
+            or tuple(self.points) != self._edit_original_points
         )
-
-        if not refined:
-            self.simplify_points()
+        self._edit_original_points = None
+        if changed:
+            # Preserve the explicit SAM-outline workflow for real edits. Merely
+            # entering/leaving edit mode must not invoke a model or alter data.
+            self._try_sam_refine_segmentation(
+                epsilon_ratio=0.0008,
+                max_points=300
+            )
             self._rebuild_polygon_from_points()
 
         self.update_class_name_item()
@@ -1774,6 +1909,7 @@ class SegmentationDrawer(QGraphicsPolygonItem):
                 class_name,
                 guide_mask,
                 imgsz=1036,
+                include_guide_components=True,
             )
 
             # Custom/unknown class names may not produce a semantic result.
@@ -1785,7 +1921,11 @@ class SegmentationDrawer(QGraphicsPolygonItem):
                     bbox_prompt,
                     imgsz=1036
                 )
-                mask = self.main_window.select_sam_mask_for_polygon(mask, guide_mask)
+                mask = self.main_window.select_sam_mask_for_polygon(
+                    mask,
+                    guide_mask,
+                    include_guide_components=True,
+                )
 
             if mask is None:
                 return False
@@ -1804,6 +1944,7 @@ class SegmentationDrawer(QGraphicsPolygonItem):
                 epsilon_ratio=epsilon_ratio,
                 max_points=max_points,
                 preserve_thin=True,
+                preserve_bridges=True,
             )
 
             if not new_points or len(new_points) < 3:
@@ -1859,7 +2000,8 @@ class VertexHandle(QGraphicsEllipseItem):
         super().mouseReleaseEvent(event)
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemScenePositionHasChanged:
+        if (change == QGraphicsItem.ItemScenePositionHasChanged
+                and not getattr(self.drawer, "_syncing_vertex_handles", False)):
             try:
                 self.drawer.update_point(self.index, value)
             except Exception:

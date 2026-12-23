@@ -1,4 +1,4 @@
-"""Auto-label workflow dialogs and their existing SAHI/DINO worker wrappers."""
+"""Auto-label workflow dialogs, vision grounding and SAHI workers."""
 
 import cv2
 import copy
@@ -1152,6 +1152,8 @@ class AutoLabelDialog(QDialog):
     TAB_KEYS = {
         "weights": 0,
         "dino": 1,
+        "qwen": 1,
+        "wevisone": 1,
         "sahi": 2,
     }
 
@@ -1189,7 +1191,7 @@ class AutoLabelDialog(QDialog):
         root.addWidget(self.tabs, 1)
 
         self._build_weights_tab()
-        self._build_dino_tab()
+        self._build_qwen_tab()
         self._build_sahi_tab()
 
         self.status_label = QLabel("Ready.")
@@ -1242,7 +1244,7 @@ class AutoLabelDialog(QDialog):
         layout.setSpacing(6)
 
         note = QLabel(
-            "These settings apply to Weights, DINO/YOLOE, and SAHI whenever the selected "
+            "These settings apply to Weights, Qwen/WeVisOne + SAM, and SAHI whenever the selected "
             "model supports them."
         )
         note.setWordWrap(True)
@@ -1265,7 +1267,7 @@ class AutoLabelDialog(QDialog):
         self.inference_backend_combo.addItem("Windows ML / ONNX Runtime", "onnxruntime")
         self.inference_backend_combo.addItem("Ultralytics", "ultralytics")
         self.inference_backend_combo.setToolTip(
-            "Shared by Weights, compiled YOLOE, and SAHI. Automatic uses DarkFusion's "
+            "Shared by Weights and SAHI. Automatic uses DarkFusion's "
             "ONNX Runtime backend for .onnx files and Ultralytics for .pt/.engine files."
         )
 
@@ -1309,7 +1311,7 @@ class AutoLabelDialog(QDialog):
             self.onnx_provider_combo.addItem(label, provider)
         
         self.onnx_provider_combo.setToolTip(
-            "Execution provider used by DarkFusion's ONNX backend for Weights, YOLOE, and SAHI. "
+            "Execution provider used by DarkFusion's ONNX backend for Weights and SAHI. "
             "Automatic compares compatible providers once per model/input shape and caches the choice. "
             "Only installed or compatible downloadable providers are shown. Experimental providers require opt-in under Advanced / troubleshooting."
         )
@@ -1523,119 +1525,103 @@ class AutoLabelDialog(QDialog):
 
         self.tabs.addTab(tab, "Weights")
 
-    def _build_dino_tab(self):
+    def _build_qwen_tab(self):
         tab = QWidget()
-        tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        content = QWidget(tab)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(10)
+        layout = QVBoxLayout(tab)
+        group = QtWidgets.QGroupBox("Vision model + SAM 3.1")
+        form = QtWidgets.QFormLayout(group)
+        form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+        self.qwen_backend_combo = QComboBox()
+        self.qwen_backend_combo.addItem("Qwen3-VL (local Transformers)", "local")
+        self.qwen_backend_combo.addItem("WeVisOne-VL-4B (local Transformers)", "wevisone")
+        form.addRow("Vision backend", self.qwen_backend_combo)
+        self.qwen_model_edit = QLineEdit()
+        self.qwen_path_widget = self._path_row(
+            self.qwen_model_edit, self.browse_qwen_model, "Qwen3-VL-2B-Instruct folder")
+        form.addRow("Local Qwen folder", self.qwen_path_widget)
+        self.wevisone_model_edit = QLineEdit()
+        wevis_path = self._path_row(self.wevisone_model_edit, self.browse_wevisone_model,
+                                    "WeVisOne-VL-4B folder")
+        form.addRow("WeVisOne folder", wevis_path)
+        self.qwen_sam_edit = QLineEdit()
+        form.addRow("SAM checkpoint", self._path_row(
+            self.qwen_sam_edit, self.browse_qwen_sam, "Sam/sam3.pt"))
+        self.qwen_batch_spin = QSpinBox()
+        self.qwen_batch_spin.setRange(1, 8)
+        self.qwen_batch_spin.setToolTip(
+            "Images per local GPU pass. Larger batches may change predictions slightly. "
+            "Use 1 for single-image inference. SAM processes each image separately.")
+        form.addRow("Vision batch size", self.qwen_batch_spin)
+        self.sam_first_check = QCheckBox("SAM 3.1 finds objects first · WeVisOne verifies automatically")
+        self.sam_first_check.setToolTip(
+            "Save SAM masks or their boxes only when WeVisOne confirms the class and location. "
+            "Uncheck to find objects with WeVisOne first and refine its boxes with SAM instead.")
+        self.sam_recheck = QCheckBox("Recheck unmatched objects with a closer view")
+        self.sam_recheck.setToolTip("Give WeVisOne a second look with surrounding context. Adds inference time.")
+        self.sam_recheck.setChecked(True)
+        self.sam_conf = QtWidgets.QDoubleSpinBox()
+        self.sam_conf.setRange(.01, 1.)
+        self.sam_conf.setSingleStep(.05)
+        self.sam_conf.setValue(.35)
+        self.sam_first_check.setChecked(True)
+        form.addRow(self.sam_first_check)
+        form.addRow("SAM confidence", self.sam_conf)
+        form.addRow(self.sam_recheck)
+        self.qwen_hint = QLabel()
+        self.qwen_hint.setWordWrap(True)
+        form.addRow(self.qwen_hint)
 
-        scroll = QtWidgets.QScrollArea(tab)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll.setWidget(content)
-        tab_layout.addWidget(scroll, 1)
-
-        model_group = QtWidgets.QGroupBox("DINO / YOLOE Model")
-        model_form = QtWidgets.QFormLayout(model_group)
-        model_form.setLabelAlignment(Qt.AlignRight)
-
-        self.yoloe_model_edit = QLineEdit()
-        model_form.addRow(
-            "YOLOE:",
-            self._path_row(
-                self.yoloe_model_edit,
-                self.browse_yoloe_model,
-                "yoloe-26s-seg.pt, local .pt, .onnx, or a prebuilt .engine",
-            ),
-        )
-        compiled_note = QLabel(
-            "YOLOE .pt accepts the selected classes as live text prompts. A compiled .onnx or "
-            ".engine must be exported with the same classes already embedded. ONNX uses the "
-            "shared backend and provider above."
-        )
-        compiled_note.setWordWrap(True)
-        compiled_note.setMinimumHeight(34)
-        compiled_note.setStyleSheet("color: #9aa4af;")
-        model_form.addRow("", compiled_note)
-
-        self.dino_weights_edit = QLineEdit()
-        model_form.addRow(
-            "DINO weights:",
-            self._path_row(
-                self.dino_weights_edit,
-                self.browse_dino_weights,
-                "Sam/groundingdino_swint_ogc.pth",
-            ),
-        )
-
-        self.dino_config_edit = QLineEdit()
-        model_form.addRow(
-            "DINO config:",
-            self._path_row(
-                self.dino_config_edit,
-                self.browse_dino_config,
-                "GroundingDINO_SwinT_OGC.py",
-            ),
-        )
-
-        layout.addWidget(model_group)
-
-        detect_group = QtWidgets.QGroupBox("Detection / Fusion")
-        detect_form = QtWidgets.QFormLayout(detect_group)
-        detect_form.setLabelAlignment(Qt.AlignRight)
-
-        self.yoloe_conf_spin = PercentSliderControl(0.01, 1.0, 0.15)
-        self.yoloe_conf_spin.setRange(0.01, 1.0)
-        self.yoloe_conf_spin.setSingleStep(0.01)
-        self.yoloe_conf_spin.setDecimals(2)
-        detect_form.addRow("YOLOE confidence:", self.yoloe_conf_spin)
-
-        self.yoloe_iou_spin = PercentSliderControl(0.01, 1.0, 0.45)
-        self.yoloe_iou_spin.setRange(0.01, 1.0)
-        self.yoloe_iou_spin.setSingleStep(0.01)
-        self.yoloe_iou_spin.setDecimals(2)
-        detect_form.addRow("YOLOE IoU:", self.yoloe_iou_spin)
-
-        self.dino_text_spin = PercentSliderControl(0.01, 1.0, 0.35)
-        self.dino_text_spin.setRange(0.01, 1.0)
-        self.dino_text_spin.setSingleStep(0.01)
-        self.dino_text_spin.setDecimals(2)
-        detect_form.addRow("DINO text threshold:", self.dino_text_spin)
-
-        self.dino_box_spin = PercentSliderControl(0.01, 1.0, 0.18)
-        self.dino_box_spin.setRange(0.01, 1.0)
-        self.dino_box_spin.setSingleStep(0.01)
-        self.dino_box_spin.setDecimals(2)
-        detect_form.addRow("DINO box threshold:", self.dino_box_spin)
-
-        self.dino_batch_spin = QSpinBox()
-        self.dino_batch_spin.setRange(1, 32)
-        self.dino_batch_spin.setMaximumWidth(120)
-        detect_form.addRow("Batch size:", self.dino_batch_spin)
-
-        self.dino_predict_size_spin = MultipleOfSpinBox(32)
-        self.dino_predict_size_spin.setRange(320, 4096)
-        self.dino_predict_size_spin.setSingleStep(32)
-        self.dino_predict_size_spin.setMaximumWidth(120)
-        detect_form.addRow("Predict image size:", self.dino_predict_size_spin)
-
-        self.dino_fp16_fallback_check = QCheckBox("Retry DINO in FP32 if shared FP16 fails")
-        detect_form.addRow("", self.dino_fp16_fallback_check)
-
-        layout.addWidget(detect_group)
-
-        action_row = QtWidgets.QHBoxLayout()
-        action_row.addStretch()
-        run_btn = QPushButton("Run DINO / YOLOE")
-        run_btn.clicked.connect(self.run_dino_yoloe_auto_label)
-        action_row.addWidget(run_btn)
-        layout.addLayout(action_row)
+        def backend_changed():
+            backend = self.qwen_backend_combo.currentData()
+            wevis = backend == "wevisone"
+            first = wevis and self.sam_first_check.isChecked()
+            for field, visible in ((self.qwen_path_widget, backend == "local"), (wevis_path, wevis),
+                                   (self.sam_conf, first)):
+                form.labelForField(field).setVisible(visible)
+                if isinstance(field, QtWidgets.QLayout):
+                    for i in range(field.count()):
+                        field.itemAt(i).widget().setVisible(visible)
+                else:
+                    field.setVisible(visible)
+            self.sam_first_check.setVisible(wevis)
+            self.sam_recheck.setVisible(first)
+            self.qwen_recover_check.setVisible(not first)
+            self.qwen_run_btn.setText("Run SAM 3.1 → WeVisOne" if first else
+                                      "Run WeVisOne → SAM 3.1" if wevis else "Run Qwen + SAM 3.1")
+            if first:
+                hint = ("SAM supplies the visible pixels. Only matching WeVisOne detections are saved. "
+                        "Disconnected parts of each mask are bridged automatically.")
+            elif wevis:
+                hint = "WeVisOne finds objects. SAM refines boxes, polygons and OBBs. Use Qwen for keypoints."
+            else:
+                hint = "Loads Qwen3-VL directly. If GPU memory runs low, the batch retries one image at a time."
+            self.qwen_hint.setText(hint)
+        self.qwen_gameplay_check = QCheckBox("Game enemies only · check teammate markers and skip HUD and first-person hands")
+        self.qwen_gameplay_check.setChecked(True)
+        self.qwen_recover_check = QCheckBox("Look for disconnected visible parts around sights and cover")
+        self.qwen_recover_check.setChecked(True)
+        form.addRow(self.qwen_gameplay_check)
+        self.qwen_nameplate_check = QCheckBox("Extra teammate name check with YOLO-OCR (CPU)")
+        self.qwen_nameplate_check.setToolTip(
+            "When teammate filtering is enabled, check a wider strip for a gamer tag and "
+            "confirm marker evidence with CLIP. Slower. Falls back to the existing filter if unavailable.")
+        form.addRow(self.qwen_nameplate_check)
+        form.addRow(self.qwen_recover_check)
+        mode = getattr(self.main_window, "current_mode", lambda: "segmentation")()
+        self.qwen_mode_label = QLabel(f"Editor output · {mode}")
+        form.addRow(self.qwen_mode_label)
+        layout.addWidget(group)
+        actions = QtWidgets.QHBoxLayout()
+        actions.addStretch()
+        self.qwen_run_btn = QPushButton("Run Qwen + SAM 3.1")
+        self.qwen_run_btn.clicked.connect(self.run_qwen_auto_label)
+        actions.addWidget(self.qwen_run_btn)
+        layout.addLayout(actions)
         layout.addStretch()
-
-        self.tabs.addTab(tab, "DINO / YOLOE")
+        self.tabs.addTab(tab, "Qwen / WeVisOne + SAM")
+        self.sam_first_check.toggled.connect(backend_changed)
+        self.qwen_backend_combo.currentIndexChanged.connect(backend_changed)
+        backend_changed()
 
     def _build_sahi_tab(self):
         tab = QWidget()
@@ -1829,24 +1815,28 @@ class AutoLabelDialog(QDialog):
                 float(self.auto_settings.value("teammate_threshold", 0.90))
             )
 
-            self.yoloe_model_edit.setText(str(self.auto_settings.value("yoloe_model_name", "yoloe-26s-seg.pt")))
-            from darkfusion_environment import model_directory
-            self.dino_weights_edit.setText(str(self.auto_settings.value("dino_weights_path", str(Path(model_directory("Sam")) / "groundingdino_swint_ogc.pth"))))
-            self.dino_config_edit.setText(str(self.auto_settings.value("dino_config_path", "")))
-            self.yoloe_conf_spin.setValue(float(self.auto_settings.value("yoloe_conf", 0.15)))
-            self.yoloe_iou_spin.setValue(float(self.auto_settings.value("yoloe_iou", 0.45)))
-            self.dino_text_spin.setValue(float(self.auto_settings.value("dino_text_threshold", 0.35)))
-            self.dino_box_spin.setValue(float(self.auto_settings.value("dino_box_threshold", 0.18)))
-            self.dino_batch_spin.setValue(int(self.auto_settings.value("dino_batch_size", 2)))
-            self.dino_predict_size_spin.setValue(
-                snap_int_to_multiple(
-                    int(self.auto_settings.value("dino_predict_imgsz", 640)),
-                    32,
-                    320,
-                    4096,
-                )
-            )
-            self.dino_fp16_fallback_check.setChecked(self._settings_bool("dino_fp16_fallback", True))
+            from darkfusion_qwen import QWEN, SAM, WEVISONE
+            self.wevisone_model_edit.setText(str(self.auto_settings.value("wevisone_model_path", str(WEVISONE)) or WEVISONE))
+            self.sam_recheck.setChecked(self._settings_bool("wevisone_recheck", True))
+            self.sam_first_check.setChecked(self._settings_bool("wevisone_sam_first", True))
+            self.sam_conf.setValue(float(self.auto_settings.value("wevisone_sam_conf", .35)))
+            self.qwen_model_edit.setText(str(self.auto_settings.value("qwen_model_path", str(QWEN)) or QWEN))
+            saved_sam = str(self.auto_settings.value("qwen_sam_path", str(SAM)) or SAM)
+            # Earlier versions kept a duplicate under Sam/sam3.1.
+            if not os.path.isfile(saved_sam) and os.path.normcase(os.path.normpath(saved_sam)) == os.path.normcase(str(SAM.parent / "sam3.1" / "sam3.pt")):
+                saved_sam = str(SAM)
+            self.qwen_sam_edit.setText(saved_sam)
+            backend = self.auto_settings.value("qwen_backend", "local")
+            index = self.qwen_backend_combo.findData(backend)
+            self.qwen_backend_combo.setCurrentIndex(max(0, index))
+            if index < 0:
+                self.auto_settings.remove("qwen_backend")
+            for obsolete in ("qwen_alias", "qwen_port"):
+                self.auto_settings.remove(obsolete)
+            self.qwen_batch_spin.setValue(int(self.auto_settings.value("qwen_batch_size", 4)))
+            self.qwen_recover_check.setChecked(self._settings_bool("qwen_recover", True))
+            self.qwen_gameplay_check.setChecked(self._settings_bool("qwen_gameplay", True))
+            self.qwen_nameplate_check.setChecked(self._settings_bool("qwen_nameplate_ocr", False))
             self.main_window.auto_label_ignore_teammates = self.ignore_teammates_check.isChecked()
             self.main_window.auto_label_teammate_threshold = self.teammate_threshold_spin.value()
             for legacy_key in (
@@ -1867,9 +1857,6 @@ class AutoLabelDialog(QDialog):
 
         def save_weights(*_args):
             self.save_weight_settings()
-
-        def save_dino(*_args):
-            self.save_dino_settings()
 
         def save_shared(*_args):
             self.save_shared_settings()
@@ -1901,21 +1888,18 @@ class AutoLabelDialog(QDialog):
                 pass
 
         for widget, signal_name in (
-            (self.yoloe_model_edit, "textChanged"),
-            (self.dino_weights_edit, "textChanged"),
-            (self.dino_config_edit, "textChanged"),
-            (self.yoloe_conf_spin, "valueChanged"),
-            (self.yoloe_iou_spin, "valueChanged"),
-            (self.dino_text_spin, "valueChanged"),
-            (self.dino_box_spin, "valueChanged"),
-            (self.dino_batch_spin, "valueChanged"),
-            (self.dino_predict_size_spin, "valueChanged"),
-            (self.dino_fp16_fallback_check, "stateChanged"),
+            (self.qwen_model_edit, "editingFinished"),
+            (self.wevisone_model_edit, "editingFinished"),
+            (self.sam_first_check, "toggled"),
+            (self.sam_recheck, "toggled"),
+            (self.sam_conf, "valueChanged"),
+            (self.qwen_sam_edit, "editingFinished"),
+            (self.qwen_batch_spin, "valueChanged"),
+            (self.qwen_recover_check, "toggled"),
+            (self.qwen_gameplay_check, "toggled"),
+            (self.qwen_nameplate_check, "toggled"),
         ):
-            try:
-                getattr(widget, signal_name).connect(save_dino)
-            except Exception:
-                pass
+            getattr(widget, signal_name).connect(self.save_qwen_settings)
 
         self._auto_label_settings_bindings_ready = True
         self.onnx_runtime_widget.changed.connect(save_shared)
@@ -1977,63 +1961,41 @@ class AutoLabelDialog(QDialog):
             "teammate_threshold": float(self.teammate_threshold_spin.value()),
         }
 
-    def save_dino_settings(self):
-        if getattr(self, "_auto_label_loading_settings", False):
+    def save_qwen_settings(self, *_args):
+        if self._auto_label_loading_settings:
             return
+        self.auto_settings.setValue("qwen_model_path", self.qwen_model_edit.text().strip())
+        self.auto_settings.setValue("wevisone_model_path", self.wevisone_model_edit.text().strip())
+        self.auto_settings.setValue("wevisone_recheck", self.sam_recheck.isChecked())
+        self.auto_settings.setValue("wevisone_sam_first", self.sam_first_check.isChecked())
+        self.auto_settings.setValue("wevisone_sam_conf", self.sam_conf.value())
+        self.auto_settings.setValue("qwen_sam_path", self.qwen_sam_edit.text().strip())
+        self.auto_settings.setValue("qwen_batch_size", self.qwen_batch_spin.value())
+        self.auto_settings.setValue("qwen_gameplay", self.qwen_gameplay_check.isChecked())
+        self.auto_settings.setValue("qwen_nameplate_ocr", self.qwen_nameplate_check.isChecked())
+        self.auto_settings.setValue("qwen_recover", self.qwen_recover_check.isChecked())
 
-        self.auto_settings.setValue("yoloe_model_name", self.yoloe_model_edit.text().strip())
-        self.auto_settings.setValue("dino_weights_path", self.dino_weights_edit.text().strip())
-        self.auto_settings.setValue("dino_config_path", self.dino_config_edit.text().strip())
-        self.auto_settings.setValue("yoloe_conf", self.yoloe_conf_spin.value())
-        self.auto_settings.setValue("yoloe_iou", self.yoloe_iou_spin.value())
-        self.auto_settings.setValue("dino_text_threshold", self.dino_text_spin.value())
-        self.auto_settings.setValue("dino_box_threshold", self.dino_box_spin.value())
-        self.auto_settings.setValue("dino_batch_size", self.dino_batch_spin.value())
-        self.auto_settings.setValue("dino_predict_imgsz", self.dino_predict_size_spin.value())
-        self.auto_settings.setValue("dino_fp16_fallback", self.dino_fp16_fallback_check.isChecked())
-        self.save_shared_settings()
+    def browse_qwen_model(self):
+        self._browse_vision_model(self.qwen_model_edit, "Qwen")
 
-    def browse_yoloe_model(self):
-        start_path = self.main_window.dialog_start_directory(
-            "model", self.yoloe_model_edit.text().strip()
-        )
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select YOLOE Model",
-            start_path,
-            "Model Files (*.pt *.engine *.onnx);;All Files (*)",
-        )
+    def browse_wevisone_model(self):
+        self._browse_vision_model(self.wevisone_model_edit, "WeVisOne")
+
+    def _browse_vision_model(self, edit, name):
+        start = self.main_window.dialog_start_directory("model", edit.text().strip())
+        path = QFileDialog.getExistingDirectory(self, f"Select local {name} vision model folder", start)
         if path:
             self.main_window.remember_dialog_selection("model", path)
-            self.yoloe_model_edit.setText(path)
+            edit.setText(path)
+            self.save_qwen_settings()
 
-    def browse_dino_weights(self):
-        start_path = self.main_window.dialog_start_directory(
-            "model", self.dino_weights_edit.text().strip()
-        )
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select DINO Weights",
-            start_path,
-            "DINO Weights (*.pth);;All Files (*)",
-        )
+    def browse_qwen_sam(self):
+        start = self.main_window.dialog_start_directory("model", self.qwen_sam_edit.text().strip())
+        path, _ = QFileDialog.getOpenFileName(self, "Select SAM 3.1 weights", start, "SAM checkpoints (*.pt)")
         if path:
             self.main_window.remember_dialog_selection("model", path)
-            self.dino_weights_edit.setText(path)
-
-    def browse_dino_config(self):
-        start_path = self.main_window.dialog_start_directory(
-            "model", self.dino_config_edit.text().strip()
-        )
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select DINO Config",
-            start_path,
-            "Python Config (*.py);;All Files (*)",
-        )
-        if path:
-            self.main_window.remember_dialog_selection("model", path)
-            self.dino_config_edit.setText(path)
+            self.qwen_sam_edit.setText(path)
+            self.save_qwen_settings()
 
     def apply_weight_settings(self):
         shared = self.shared_auto_label_config()
@@ -2166,141 +2128,125 @@ class AutoLabelDialog(QDialog):
         else:
             self.status_label.setText("Weights Auto Label complete.")
 
-    def _dino_runtime_config(self):
-        self.save_dino_settings()
-        shared = self.shared_auto_label_config()
-        min_size_px, max_percent = self.main_window.current_prediction_size_filter_values()
-        return {
-            "yoloe_model_name": self.yoloe_model_edit.text().strip() or "yoloe-26s-seg.pt",
-            "dino_weights_path": self.dino_weights_edit.text().strip() or None,
-            "dino_config_path": self.dino_config_edit.text().strip() or None,
-            "runtime_overrides": {
-                "YOLOE_CONF": float(self.yoloe_conf_spin.value()),
-                "YOLOE_IOU": float(self.yoloe_iou_spin.value()),
-                "TEXT_THRESHOLD": float(self.dino_text_spin.value()),
-                "BBOX_THRESHOLD": float(self.dino_box_spin.value()),
-                "BATCH_SIZE": int(self.dino_batch_spin.value()),
-                "PREDICT_IMGSZ": int(self.dino_predict_size_spin.value()),
-                "DINO_FP16": shared["fp16"],
-                "DINO_FP16_FALLBACK": bool(self.dino_fp16_fallback_check.isChecked()),
-                "YOLOE_FP16": shared["fp16"],
-                "YOLOE_ONNX_BACKEND": shared["inference_backend"],
-                "YOLOE_ONNX_PROVIDER": shared["onnx_provider"],
-                "YOLOE_ONNX_RUNTIME_OPTIONS": dict(shared["onnx_runtime_options"]),
-                "PREDICTION_MIN_SIZE_PX": float(min_size_px),
-                "PREDICTION_MAX_PERCENT": float(max_percent),
-                "IGNORE_TEAMMATES": shared["ignore_teammates"],
-                "TEAMMATE_THRESHOLD": shared["teammate_threshold"],
-            },
-        }
-
-    def run_dino_yoloe_auto_label(self):
-        self.save_dino_settings()
-        dino_weights = self.dino_weights_edit.text().strip()
-        if dino_weights and not os.path.exists(dino_weights):
-            QMessageBox.warning(self, "Auto Label", f"DINO weights were not found:\n{dino_weights}")
-            return
-
-        dino_config = self.dino_config_edit.text().strip()
-        if dino_config and not os.path.exists(dino_config):
-            QMessageBox.warning(self, "Auto Label", f"DINO config was not found:\n{dino_config}")
-            return
-
+    def run_qwen_auto_label(self):
+        """Launch vision grounding with the editor's current annotation mode."""
         if not getattr(self.main_window, "image_directory", None):
             QMessageBox.warning(self, "Auto Label", "Load an image dataset first.")
             return
-
         shared = self.shared_auto_label_config()
-        self.main_window.start_dino_auto_label(
-            overwrite=shared["overwrite"],
-            config=self._dino_runtime_config(),
-        )
+        try:
+            min_size_px, max_percent = self.main_window.current_prediction_size_filter_values()
+        except Exception:
+            min_size_px, max_percent = 0.0, 1.0
+        self.save_qwen_settings()
+        mode = str(getattr(self.main_window, "current_mode", lambda: "segmentation")()).lower()
+        self.qwen_mode_label.setText(f"Editor output · {mode}")
+        from darkfusion_qwen import MODE_TASKS
+        if mode not in MODE_TASKS:
+            QMessageBox.warning(self, "Auto Label", "Select Boxes, Segmentation, OBB or Keypoints first.")
+            return
+        wevis = self.qwen_backend_combo.currentData() == "wevisone"
+        if wevis and MODE_TASKS[mode] == "pose":
+            QMessageBox.warning(self, "WeVisOne", "Choose Boxes, Segmentation or OBB. Use Qwen for keypoints.")
+            return
+        config = {
+            "task": MODE_TASKS[mode],
+            "backend": self.qwen_backend_combo.currentData() or "local",
+            "batch_size": self.qwen_batch_spin.value(),
+            "qwen_path": self.qwen_model_edit.text().strip() or None,
+            "wevisone_path": self.wevisone_model_edit.text().strip() or None,
+            "sam_first": wevis and self.sam_first_check.isChecked(),
+            "sam_conf": self.sam_conf.value(),
+            "sam_recheck": self.sam_recheck.isChecked(),
+            "sam_path": self.qwen_sam_edit.text().strip() or None,
+            "gameplay": bool(self.qwen_gameplay_check.isChecked()),
+            "nameplate_ocr": self.qwen_nameplate_check.isChecked(),
+            "ignore_teammates": bool(shared["ignore_teammates"] or self.qwen_gameplay_check.isChecked()),
+            "teammate_threshold": float(shared["teammate_threshold"]),
+            "recover": bool(self.qwen_recover_check.isChecked()),
+            "fp16": bool(shared["fp16"]),
+            "roi_inference": self.main_window.roi_inference_snapshot(),
+            "project_class_names": list(getattr(self.main_window, "class_labels", []) or []),
+            "min_size_px": float(min_size_px),
+            "max_percent": float(max_percent),
+        }
+        # Use the exact project keypoint order, including ghost slots. The
+        # worker never invents an unseen point and keeps ignored rows empty.
+        if config["task"] == "pose":
+            points = []
+            table = (getattr(self.main_window, "keypoint_list", None)
+                     or getattr(self.main_window, "keypoint_table", None))
+            if table is not None:
+                for row in range(table.rowCount()):
+                    item = table.item(row, 1)
+                    if row in set(getattr(self.main_window, "manual_ignored_keypoint_rows", set()) or set()):
+                        points.append("")
+                    else:
+                        points.append(item.text().strip() if item else "")
+            if not points:
+                QMessageBox.warning(self, "Qwen", "Define the project's keypoints first.")
+                return
+            config["keypoints"] = points
+        self.main_window.start_qwen_auto_label(overwrite=shared["overwrite"], config=config)
 
     def open_sahi_settings(self):
         self.tabs.setCurrentIndex(self.TAB_KEYS["sahi"])
 
 
-class DinoWorker(QThread):
-    finished = pyqtSignal()
-    error = pyqtSignal(str)
+class QwenWorker(QThread):
+    """Background vision grounding and SAM refinement worker.
+
+    It receives a frozen snapshot of the project policy so no Qt widget is
+    touched from the worker thread. Existing DINO and SAHI workers remain
+    available for older projects.
+    """
     progress = pyqtSignal(int, int)
-    preview = pyqtSignal(str, object, object, object, object)
+    preview = pyqtSignal(str)
 
-    def __init__(self, image_directory, overwrite=False, class_names=None, review_dir=None, config=None, parent=None):
-        super().__init__()
-        self.image_directory = image_directory
-        self.overwrite = overwrite
-        self.class_names = [
-            str(name).strip()
-            for name in (class_names or [])
-            if str(name).strip()
-        ]
-        self.review_dir = review_dir
+    def __init__(self, image_directory, overwrite=False, class_names=None,
+                 config=None, parent=None):
+        super().__init__(parent)
+        self.image_directory = str(image_directory or "")
+        self.overwrite = bool(overwrite)
+        self.class_names = [str(x).strip() for x in (class_names or []) if str(x).strip()]
         self.config = dict(config or {})
-        self.parent = parent  # Store parent reference for ROI access
+        self.failure = ""
+        self.completed = False
+        self.engine = "WeVisOne" if self.config.get("backend") == "wevisone" else "Qwen"
+        self.sam_verified = 0
 
-    def _emit_progress(self, processed, total):
-        self.progress.emit(processed, total)
+    def _progress(self, current, total):
+        self.progress.emit(int(current), int(total))
 
-    def _emit_preview(self, image_path, xyxy_list, score_list, label_list, class_names):
-        self.preview.emit(str(image_path), xyxy_list, score_list, label_list, class_names)
+    def _preview(self, path, image, accepted, rejected, names, task):
+        self.sam_verified += sum(p.sam_score is not None for p, _, _ in accepted)
+        self.preview.emit(str(path))
 
     def run(self):
         try:
-            self.progress.emit(0, 0)
-
-            if not self.image_directory:
-                self.error.emit("No image directory provided.")
-                return
-
-            if not os.path.isdir(self.image_directory):
-                self.error.emit(f"Image directory does not exist: {self.image_directory}")
-                return
-
+            if not self.image_directory or not os.path.isdir(self.image_directory):
+                raise ValueError("Load an image directory first.")
             if not self.class_names:
-                self.error.emit("No classes selected from DarkFusion dropdown.")
-                return
-
-            import darkfusion_dino as dino_runtime
-
-            # The UI captures this before the worker starts. Never access Qt
-            # widgets from this thread just to discover the active ROI.
-            roi = dict(self.config.get("roi_inference", {}) or {})
-
-            runtime_overrides = self.config.get("runtime_overrides", {})
-            ok = dino_runtime.run_groundingdino(
-                self.image_directory,
-                self.overwrite,
-                review_dir=self.review_dir,
-                class_names=self.class_names,
-                dino_config_path=self.config.get("dino_config_path"),
-                dino_weights_path=self.config.get("dino_weights_path"),
-                yoloe_model_name=self.config.get("yoloe_model_name"),
-                runtime_overrides=runtime_overrides,
-                progress_callback=self._emit_progress,
-                preview_callback=self._emit_preview,
-                roi_enabled=bool(roi.get("enabled", False)),
-                roi_bounds=roi.get("bounds_list") or roi.get("bounds"),
-                roi_reference_size=roi.get("reference_size"),
-                project_class_names=self.config.get("project_class_names"),
+                raise ValueError("Select at least one project class.")
+            import darkfusion_qwen as runtime
+            config = dict(self.config)
+            config["roi_inference"] = dict(config.get("roi_inference") or {})
+            self.completed = runtime.run_qwen_auto_label(
+                self.image_directory, self.class_names, config,
+                overwrite=self.overwrite, progress_callback=self._progress,
+                preview_callback=self._preview,
+                canceled=lambda: self.isInterruptionRequested(),
             )
-
-            if ok is False:
-                self.error.emit("DINO / YOLOE did not complete. Check the DINO weights, config, classes, and log output.")
-                return
-
-            self.finished.emit()
-
-        except Exception as e:
-            logger.exception("DINO worker failed")
-            self.error.emit(str(e))
+        except Exception as exc:
+            logger.exception("%s auto-label worker failed", self.engine)
+            self.failure = str(exc) or type(exc).__name__
 
 
 def setup_unified_auto_label_menu(self):
     """Make Annotate a single Auto Label entry point."""
     if hasattr(self, "auto_label_yolo_button"):
         self.auto_label_yolo_button.setText("Auto Label")
-        self.auto_label_yolo_button.setToolTip("Open weights, DINO/YOLOE, and SAHI auto-label settings.")
+        self.auto_label_yolo_button.setToolTip("Open weights, Qwen/WeVisOne + SAM, and SAHI auto-label settings.")
 
     for action_name in ("weights_button", "dino_label", "actionSahi_label"):
         action = getattr(self, action_name, None)
@@ -2666,175 +2612,87 @@ def predict_and_draw_yolo_objects(self, image, image_file_path):
         return None
 
 
-def on_dino_label_clicked(self):
-    self.show_auto_label_dialog("dino")
+def on_qwen_label_clicked(self):
+    self.show_auto_label_dialog("qwen")
 
 
-@gpu_work("DINO auto labeling", keep=("analysis",), until="dino_worker")
-def start_dino_auto_label(self, overwrite=False, config=None):
-    self.dino_label.setEnabled(False)
-
+@gpu_work("Vision + SAM auto labeling", keep=("analysis",), until="qwen_worker")
+def start_qwen_auto_label(self, overwrite=False, config=None):
+    action = getattr(self, "dino_label", None)
+    if action is not None:
+        action.setEnabled(False)
     try:
-        if self.image_directory is not None:
-            existing_worker = getattr(self, "dino_worker", None)
-            try:
-                if existing_worker is not None and existing_worker.isRunning():
-                    QMessageBox.warning(self, "DINO Running", "DINO / YOLOE auto-label is already running.")
-                    self.dino_label.setEnabled(True)
-                    return
-            except RuntimeError:
-                self.dino_worker = None
+        if not getattr(self, "image_directory", None):
+            raise ValueError("Load an image directory first.")
+        old = getattr(self, "qwen_worker", None)
+        if old is not None and old.isRunning():
+            raise RuntimeError("Vision auto-labeling is already running.")
+        worker_config = dict(config or {})
+        worker_config["roi_inference"] = self.roi_inference_snapshot()
+        active = self.get_active_class_names_from_ui()
+        worker_config["project_class_names"] = list(self.class_labels)
+        self.qwen_worker = QwenWorker(self.image_directory, overwrite, active,
+                                      config=worker_config, parent=self)
+        self.set_label_progress_busy(f"Loading {self.qwen_worker.engine} + SAM 3.1...")
+        self.qwen_worker.finished.connect(self.on_qwen_finished)
+        self.qwen_worker.progress.connect(self.on_qwen_progress)
+        self.qwen_worker.preview.connect(self.on_qwen_preview)
+        self.qwen_worker.start()
+    except Exception as exc:
+        if action is not None:
+            action.setEnabled(True)
+        QMessageBox.critical(self, "Vision auto-label", str(exc))
 
-            self.img_index_number_changed(0)
-            self.set_label_progress_busy("Loading DINO / YOLOE...")
-            try:
-                self.statusBar().showMessage("Loading DINO / YOLOE models...", 5000)
-            except Exception:
-                pass
 
-            active_class_names = self.get_active_class_names_from_ui()
-
-            worker_config = dict(config or {})
-            worker_config["roi_inference"] = self.roi_inference_snapshot()
-            worker_config["project_class_names"] = list(self.class_labels)
-            self.dino_worker = DinoWorker(
-                self.image_directory,
-                overwrite,
-                active_class_names,
-                config=worker_config,
-                parent=self,
-            )
-            self.dino_worker.finished.connect(self.on_dino_finished)
-            self.dino_worker.error.connect(self.on_dino_error)
-            self.dino_worker.progress.connect(self.on_dino_progress)
-            self.dino_worker.preview.connect(self.on_dino_preview)
-            self.dino_worker.start()
-        else:
-            QMessageBox.warning(
-                self,
-                "Directory Not Selected",
-                "Please select an image directory first."
-            )
-            self.open_image_video()
-            self.dino_label.setEnabled(True)
-
-    except Exception as e:
-        QMessageBox.critical(self, "Error", f"An error occurred: {e}")
+def on_qwen_finished(self):
+    worker = self.qwen_worker
+    if worker.failure:
+        self.on_qwen_error(worker.failure)
+        return
+    if worker.completed:
+        dialog = getattr(self, "auto_label_dialog", None)
+        if dialog is not None:
+            dialog.auto_settings.setValue("qwen_backend", worker.config.get("backend", "local"))
+        detail = f" · {worker.sam_verified} verified labels" if worker.config.get("sam_first") else ""
+        self.set_label_progress(0, 1, value=1, progress_format=f"{worker.engine} + SAM done{detail}")
+    else:
+        self.reset_label_progress(0)
+    if getattr(self, "dino_label", None) is not None:
         self.dino_label.setEnabled(True)
+    self._cleanup_worker_reference("qwen_worker")
 
 
-def on_dino_finished(self):
-    """Called when the DINO worker finishes."""
-    maximum = 100
-    try:
-        maximum = max(1, int(self.label_progress.maximum()))
-    except Exception:
-        pass
-    self.set_label_progress(0, maximum, value=maximum, progress_format="DINO done")
-    QMessageBox.information(self, "DINO Completed", "Auto-labeling completed successfully!")
-    self.dino_label.setEnabled(True)  # Re-enable the button
-    self._cleanup_worker_reference("dino_worker")
-
-
-def on_dino_error(self, error_message):
-    """Handle errors in the DINO worker."""
+def on_qwen_error(self, error_message):
     self.reset_label_progress(0)
-    QMessageBox.critical(self, "Error", f"An error occurred: {error_message}")
-    self.dino_label.setEnabled(True)  # Re-enable the button
-    self._cleanup_worker_reference("dino_worker")
+    QMessageBox.critical(self, "Vision auto-label", f"{error_message}")
+    if getattr(self, "dino_label", None) is not None:
+        self.dino_label.setEnabled(True)
+    self._cleanup_worker_reference("qwen_worker")
 
 
-def on_dino_progress(self, processed, total):
-    try:
-        processed = int(processed)
-        total = int(total)
-    except Exception:
-        processed, total = 0, 0
-
-    if total <= 0:
-        self.set_label_progress_busy("Loading DINO / YOLOE...")
+def on_qwen_progress(self, processed, total):
+    engine = getattr(getattr(self, "qwen_worker", None), "engine", "Vision")
+    if int(total or 0) <= 0:
+        self.set_label_progress_busy(f"{engine} + SAM loading...")
         return
-
-    processed = max(0, min(processed, total))
-    self.set_label_progress(0, total, value=processed, progress_format=f"DINO {processed}/{total}")
-    try:
-        self.statusBar().showMessage(f"DINO / YOLOE auto-label: {processed}/{total}", 2500)
-    except Exception:
-        pass
+    self.set_label_progress(0, int(total), value=min(int(processed), int(total)),
+                            progress_format=f"{engine} {processed}/{total}")
 
 
-def on_dino_preview(self, image_path, xyxy_list=None, score_list=None, label_list=None, class_names=None):
-    if not image_path:
+def on_qwen_preview(self, image_path):
+    # Preview uses the existing image editor. It never writes a label or
+    # replaces unsaved scene geometry.
+    if not image_path or not os.path.isfile(str(image_path)):
         return
-    try:
-        image_path = str(image_path)
-        if not os.path.exists(image_path):
-            return
-        self.current_file = image_path
-        self.display_image(image_path, rebuild_preview=False)
-
-        # Draw detected boxes on the preview
-        if xyxy_list and self.screen_view and self.screen_view.scene():
-            scene = self.screen_view.scene()
-
-            # Clear previous preview boxes
-            for item in list(scene.items()):
-                if hasattr(item, "_is_dino_preview_box"):
-                    scene.removeItem(item)
-
-            # Draw new detected boxes
-            for box_idx, (xyxy, score, label_id) in enumerate(zip(
-                xyxy_list or [],
-                score_list or [],
-                label_list or []
-            )):
-                try:
-                    if not xyxy or len(xyxy) < 4:
-                        continue
-
-                    x1, y1, x2, y2 = float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
-                    width = x2 - x1
-                    height = y2 - y1
-
-                    # Create preview box
-                    preview_box = QGraphicsRectItem(x1, y1, width, height)
-                    preview_box._is_dino_preview_box = True
-
-                    # Dense prompt IDs are not project IDs; use the same
-                    # project palette as the editor and video renderers.
-                    preview_name = str(class_names[label_id]) if class_names and 0 <= int(label_id) < len(class_names) else ""
-                    project_names = list(getattr(self, "class_labels", []) or [])
-                    project_id = class_name_index(preview_name, project_names)
-                    if project_id is None:
-                        continue
-                    pen = QPen(get_color(project_id, len(project_names), alpha=255, class_names=project_names))
-                    pen.setWidth(2)
-                    preview_box.setPen(pen)
-                    preview_box.setBrush(QBrush(get_color(project_id, len(project_names), alpha=20, class_names=project_names)))
-                    preview_box.setZValue(10)
-
-                    scene.addItem(preview_box)
-
-                    # Add label text if available
-                    if class_names and isinstance(label_id, int) and 0 <= label_id < len(class_names):
-                        class_name = str(project_names[project_id])
-                        confidence = f"{float(score)*100:.0f}%" if score else ""
-                        label_text = f"{class_name} {confidence}".strip()
-
-                        text_item = QGraphicsTextItem(label_text, preview_box)
-                        text_item.setPos(x1 + 5, y1 + 5)
-                        text_item.setDefaultTextColor(pen.color())
-                        text_item.setZValue(11)
-
-                except Exception as e:
-                    logger.debug(f"Could not draw DINO preview box {box_idx}: {e}")
-
-        QApplication.processEvents()
-    except Exception as e:
-        logger.debug(f"Could not update DINO preview for {image_path}: {e}")
+    self.current_file = str(image_path)
+    self.display_image(str(image_path), rebuild_preview=False)
 
 
 def stop_auto_labeling(self):
+    worker = getattr(self, "qwen_worker", None)
+    if worker is not None and worker.isRunning():
+        worker.requestInterruption()
+        return
     self.stop_labeling = True
     self.reset_progress_bar()
     torch.cuda.empty_cache()  # Clear CUDA cache
@@ -5129,7 +4987,7 @@ def _modernize_legacy_detection_panel(self):
 
     group.setVisible(False)
     group.setTitle("Auto Label")
-    group.setToolTip("Open the unified Auto Label panel for weights, DINO/YOLOE, and SAHI settings.")
+    group.setToolTip("Open the unified Auto Label panel for weights, Qwen/WeVisOne + SAM, and SAHI settings.")
     group.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
     group.setMaximumHeight(96)
 
@@ -5175,7 +5033,7 @@ def _modernize_legacy_detection_panel(self):
     launcher_layout.setContentsMargins(0, 0, 0, 0)
     launcher_layout.setSpacing(8)
 
-    summary = QtWidgets.QLabel("Weights, DINO / YOLOE, and SAHI settings")
+    summary = QtWidgets.QLabel("Weights, Qwen / WeVisOne + SAM, and SAHI settings")
     summary.setObjectName("auto_label_legacy_summary")
     summary.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
 

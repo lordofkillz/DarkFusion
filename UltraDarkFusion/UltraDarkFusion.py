@@ -236,7 +236,7 @@ from darkfusion_annotation_items import (
     SegmentationDrawer, VertexHandle, OBBDrawer, SolidGradientBorderItem,
 )
 from darkfusion_canvas import PanPuckSettingsDialog, FloatingPanPuck, CustomGraphicsView
-from darkfusion_autolabel import SahiWorker, SahiSettingsDialog, AutoLabelDialog, DinoWorker
+from darkfusion_autolabel import SahiWorker, SahiSettingsDialog, AutoLabelDialog, QwenWorker
 from darkfusion_annotations import _LabelRectEntry
 
 
@@ -610,7 +610,6 @@ from darkfusion_video_links import VideoUrlResolverWorker
 
 from darkfusion_video_links import FrameExtractorUrlResolverWorker
 
-# Grounding DINO worker. Runs off the UI thread so labeling stays responsive.
 
 class QLabelInfoLogHandler(logging.Handler):
 
@@ -2868,7 +2867,7 @@ class MainWindow(QtWidgets.QMainWindow, Ui_mainWindow):
         self.half_true.stateChanged.connect(lambda: self.update_gui_elements(self.convert_model.currentText()))
         self.fp_select_combobox.currentIndexChanged.connect(self.switch_floating_point_mode)
 
-        # --- SAM3/DINO assist tools and batch processing ---
+        # --- SAM3/vision assist tools and batch processing ---
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.input_labels = []
         self.input_points = []
@@ -2893,7 +2892,9 @@ class MainWindow(QtWidgets.QMainWindow, Ui_mainWindow):
         self.is_obb_generation_enabled = False
         self.process_folder_btn.clicked.connect(self.process_batch)
         self.num_classes = 1
-        self.dino_label.triggered.connect(lambda: self.show_auto_label_dialog("dino"))
+        self.dino_label.setText("Qwen / WeVisOne + SAM auto label")
+        self.dino_label.setToolTip("Find objects with Qwen or WeVisOne and refine them with SAM 3.1.")
+        self.dino_label.triggered.connect(self.on_qwen_label_clicked)
         self.setup_unified_auto_label_menu()
 
         # --- ROI and layout controls ---
@@ -4261,15 +4262,15 @@ class MainWindow(QtWidgets.QMainWindow, Ui_mainWindow):
         load_num_classes,
     )
 
-    # function to auto label with dino.py
+    # Local Qwen and WeVisOne auto-label integration.
 
     from darkfusion_autolabel import (
-        on_dino_label_clicked,
-        start_dino_auto_label,
-        on_dino_finished,
-        on_dino_error,
-        on_dino_progress,
-        on_dino_preview,
+        on_qwen_label_clicked,
+        start_qwen_auto_label,
+        on_qwen_finished,
+        on_qwen_error,
+        on_qwen_progress,
+        on_qwen_preview,
     )
 
     from darkfusion_class_editor import (

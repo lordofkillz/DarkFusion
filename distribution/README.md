@@ -30,18 +30,18 @@ Run `darkfusion --prepare` to prepare that folder without opening the GUI,
 
 ## Required models
 
-The first full launch **automatically installs and verifies SAM3, GroundingDINO,
+The first full launch **automatically installs and verifies SAM 3.1,
 DINOv3 Base and DINOv3 Large** before opening the application. These are required
 parts of setup. The model files are downloaded separately because their combined
 size exceeds PyPI's per-file limit. No manual ZIP extraction is needed.
 
-Allow about **5.4 GB of model downloads** and **5.7 GB for installed checkpoints**,
+Allow about **5.1 GB of model downloads** and **5.1 GB for installed checkpoints**,
 plus temporary download space. The terminal shows setup progress. Keep it open
-until setup finishes. Interrupted SAM3/GroundingDINO bundle downloads can resume
+until setup finishes. Interrupted SAM 3.1 downloads can resume
 when the server supports byte ranges; the next launch retries other failed
 downloads. Existing files that fail verification are preserved and reported.
 
-Models live in `%LOCALAPPDATA%\DarkFusion\pip\models` and are reused across
+Models live in `%LOCALAPPDATA%\DarkFusion\pip\models\sam31` and are reused across
 application updates. Unchanged verified files do not need another download or
 full checksum scan. Setup can also run without opening the GUI:
 
@@ -58,8 +58,7 @@ darkfusion --setup-models --models-from "C:\DarkFusion\UltraDarkFusion\Sam"
 
 Your own detection/training weights remain external files selected in the UI.
 Feature-specific Hugging Face/OCR/diffusion downloads retain their existing
-on-demand behavior. GroundingDINO's Python dependency installs with the package;
-it does not require compiling OpenCV CUDA.
+on-demand behavior. Select local WeVisOne or Qwen weights as described in [Model setup](../MODEL_SETUP.md).
 
 ## GPU and media tools
 

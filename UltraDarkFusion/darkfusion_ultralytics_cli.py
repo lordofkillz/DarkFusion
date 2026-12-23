@@ -101,6 +101,9 @@ def run_ultralytics_entrypoint(args):
     never change persisted Ultralytics settings or swallow real command errors.
     """
     from ultralytics import cfg
+    from darkfusion_ultralytics_train import install_segmentation_validation_geometry_patch
+
+    install_segmentation_validation_geometry_patch()
 
     was_vscode = cfg.IS_VSCODE
     cfg.IS_VSCODE = False

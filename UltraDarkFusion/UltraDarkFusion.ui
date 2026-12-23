@@ -14835,10 +14835,10 @@ QPushButton:pressed {
       <normaloff>styles/icons/dinoimage.png</normaloff>styles/icons/dinoimage.png</iconset>
    </property>
    <property name="text">
-    <string>Grounding DINO</string>
+    <string>Qwen / WeVisOne + SAM auto label</string>
    </property>
    <property name="toolTip">
-    <string>Run automatic labeling with Grounding DINO.</string>
+    <string>Find objects with Qwen or WeVisOne and refine them with SAM 3.1.</string>
    </property>
   </action>
   <action name="super_resolution_Checkbox">

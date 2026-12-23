@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prepare", action="store_true", help="Prepare the application without loading Qt or models")
     parser.add_argument("--check", action="store_true", help="Verify all bundled application files")
     parser.add_argument("--setup-media", action="store_true", help="Install the existing hash-pinned FFmpeg/FFprobe/Deno tools")
-    parser.add_argument("--setup-models", action="store_true", help="Install and verify all required SAM3, GroundingDINO and DINOv3 checkpoints")
+    parser.add_argument("--setup-models", action="store_true", help="Install and verify all required SAM 3.1 and DINOv3 checkpoints")
     parser.add_argument("--models-from", type=Path, help="Import verified required checkpoints from an existing Sam folder before downloading missing ones")
     args, qt_args = parser.parse_known_args(argv)
     if args.version:
@@ -140,13 +140,17 @@ def main(argv: list[str] | None = None) -> int:
         env = os.environ.copy()
         env["PYTHONNOUSERSITE"] = "1"
         env["DARKFUSION_SETTINGS_PATH"] = str(data_directory() / "settings.json")
-        env["DARKFUSION_MODEL_DIR"] = str(data_directory() / "models")
+        # Keep 5.4 installs and their original SAM checkpoint usable side by side.
+        previous_models = data_directory() / "models"
+        env["DARKFUSION_MODEL_DIR"] = str(previous_models / "sam31")
         env.setdefault("HF_HOME", str(data_directory() / "cache/huggingface"))
         env.setdefault("TORCH_HOME", str(data_directory() / "cache/torch"))
         model_command = [sys.executable, "-s", str(workspace / "UltraDarkFusion/darkfusion_model_setup.py"),
                          "--directory", env["DARKFUSION_MODEL_DIR"]]
         if args.models_from is not None:
             model_command += ["--source-directory", str(args.models_from.expanduser().resolve())]
+        elif previous_models.is_dir():
+            model_command += ["--source-directory", str(previous_models)]
         result = subprocess.call(model_command, cwd=workspace / "UltraDarkFusion", env=env)
         if result or args.setup_models:
             return result

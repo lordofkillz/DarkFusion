@@ -1,4 +1,4 @@
-# UltraDarkFusion 5.4.1
+# UltraDarkFusion 5.5.0
 
 > [!IMPORTANT]
 > **Before installing or using GPU inference, update Windows and your GPU driver.**
@@ -34,7 +34,7 @@ Setup adds a Start menu shortcut by default, and you can also select a desktop
 shortcut so DarkFusion is easy to open next time.
 
 Setup automatically downloads and installs the application, its private Python
-runtime, and the SAM3/GroundingDINO model bundle into the app's `Sam` folder.
+runtime, and the SAM 3.1 model bundle into the app's `Sam` folder.
 It also includes private, checksum-verified **FFmpeg, FFprobe, and Deno** for
 YouTube playback/downloads; no separate media-tool installation or PATH edits
 are needed. OpenCV retains its own video decoder for playback and extraction.
@@ -57,8 +57,7 @@ python -m pip install ultradarkfusion
 darkfusion
 ```
 
-First launch automatically downloads and verifies the required SAM3,
-GroundingDINO and DINOv3 checkpoints. They stay in a shared per-user model folder
+First launch automatically downloads and verifies the required SAM 3.1 and DINOv3 checkpoints. They stay in a shared per-user model folder
 and are reused across updates. See the [pip installation guide](distribution/README.md)
 for virtual environments, NVIDIA PyTorch wheels, offline model reuse and media tools.
 The EXE and manual source installation methods remain available.
@@ -66,6 +65,15 @@ The EXE and manual source installation methods remain available.
 The [Python installation method](#python-installation) remains available below.
 GitHub's **Code → Download ZIP** provides the source for that method. For the
 recommended setup experience, use the **Download DarkFusionSetup.exe** link above.
+
+## What changed in 5.5.0
+
+- Use WeVisOne-VL-4B with SAM 3.1 or Qwen through local Transformers in Auto Label.
+  No inference server is required. See [model setup](MODEL_SETUP.md) for weights.
+- SAM 3.1 keeps the filename `sam3.pt`. The installer verifies each download
+  part and the assembled archive. DINOv3 continues to support similarity review.
+- Segmentation preserves detailed mask contours and connects visible fragments
+  of an instance with narrow bridges.
 
 ## What changed in 5.4.1
 
@@ -213,7 +221,7 @@ Analysis, training, tuning, and validation review.
   augmentation with cancellation controls.
 - Stable Diffusion inpainting that removes labeled objects to create
   hard-negative images with empty labels.
-- GroundingDINO and YOLO-based automatic labeling.
+- WeVisOne, Qwen and YOLO-based automatic labeling.
 - Integrated Ultralytics Trainer with dataset evaluation and health checks,
   image-size recommendations, batch calibration, hyperparameter/Ray tuning,
   knowledge distillation, validation, and detached background runs.
@@ -288,15 +296,14 @@ cd C:\DarkFusion
 .\fusion_install.bat
 ```
 
-For complete SAM3 snapping, segmentation, augmentation, and GroundingDINO
-auto-labeling, also install the
-[DarkFusion 5.2 required model bundle (3.84 GB)](https://drive.google.com/file/d/1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS/view?usp=sharing).
-Open the downloaded ZIP and copy its `Sam` folder into
+For SAM 3.1 snapping, segmentation, augmentation and auto-labeling, install the
+[SAM 3.1 model bundle (3.50 GB)](https://github.com/lordofkillz/DarkFusion/releases/tag/sam-3.1-weights).
+Download all eight parts. Open the .001 file in 7-Zip and copy its `Sam` folder into
 `C:\DarkFusion\UltraDarkFusion`. The resulting paths must include:
 
 ```text
 C:\DarkFusion\UltraDarkFusion\Sam\sam3.pt
-C:\DarkFusion\UltraDarkFusion\Sam\groundingdino_swint_ogc.pth
+C:\DarkFusion\UltraDarkFusion\Sam\SAM-LICENSE.txt
 ```
 
 The installer:
@@ -367,9 +374,8 @@ also run `python scripts/verify_install.py --ultralytics-compat` independently.
 ## Models
 
 Large model files are not stored in the Git repository. Download the
-[required model bundle](https://drive.google.com/file/d/1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS/view?usp=sharing)
-and extract its `Sam` folder into `UltraDarkFusion` to enable all bundled SAM3
-and GroundingDINO features. The application can launch without these
+[required model bundle](https://github.com/lordofkillz/DarkFusion/releases/tag/sam-3.1-weights)
+and extract its `Sam` folder into `UltraDarkFusion` to enable SAM 3.1 features. The application can launch without these
 checkpoints, but those model-assisted tools will be unavailable. YOLO and
 YOLOE models can be selected from any local location.
 
@@ -414,7 +420,7 @@ only when their corresponding features are used.
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | YOLO inference, training, validation, tracking, model export, and integrations for YOLOE and SAM3. |
 | [YOLOE](https://github.com/THU-MIG/yoloe) | Open-vocabulary detection research and models, used through the Ultralytics integration. |
 | [Meta SAM 3](https://github.com/facebookresearch/sam3) | Segmentation models behind assisted annotation, snapping, propagation, and mask-based augmentation. |
-| [GroundingDINO](https://github.com/IDEA-Research/GroundingDINO) | Text-prompted object detection and automatic labeling. |
+| [WeVisOne](https://github.com/Tencent/WeVisOne-VL) | Local visual verification and automatic labeling. See the [notice](UltraDarkFusion/wevisone_vl/NOTICE.md). |
 | [Meta DINOv3](https://github.com/facebookresearch/dinov3) | Visual embeddings for similarity search, outlier detection, and dataset review. |
 | [OpenAI CLIP](https://github.com/openai/CLIP) and the [Ultralytics CLIP fork](https://github.com/ultralytics/CLIP) | Image-text similarity, semantic checks, and visual review features. |
 | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | The SRVGGNetCompact architecture and pretrained restoration model used by Object Clarity and clarity augmentation. |

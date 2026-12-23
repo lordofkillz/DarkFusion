@@ -1,0 +1,1 @@
+WeVisOne-VL inference modules from [Tencent/WeVisOne-VL](https://github.com/Tencent/WeVisOne-VL/tree/80ecbdddb9526727c312f2c837d97e0ddf04e01f), under the accompanying Apache 2.0 license. Only the Transformers inference modules are included. Weights are separate.

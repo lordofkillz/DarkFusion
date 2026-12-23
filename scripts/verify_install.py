@@ -20,7 +20,10 @@ REQUIRED_FILES = (
     "UltraDarkFusion.py",
     "UltraDarkFusion.ui",
     "ui_ultradarkfusion.py",
-    "darkfusion_dino.py",
+    "darkfusion_qwen.py",
+    "wevisone_vl/__init__.py",
+    "wevisone_vl/LICENSE",
+    "darkfusion_nameplate_ocr.py",
     "darkfusion_sahi.py",
     "prediction_size_filter.py",
     "splash_utils.py",
@@ -117,7 +120,6 @@ REQUIRED_IMPORTS = (
     "clip",
     "diffusers",
     "dotenv",
-    "groundingdino",
     "matplotlib",
     "mss",
     "numpy",
@@ -146,13 +148,9 @@ REQUIRED_IMPORTS = (
     "yt_dlp_ejs",
 )
 
-MODEL_BUNDLE_URL = (
-    "https://drive.google.com/file/d/"
-    "1j9Y-WpUDjPt67_U43lafO-7dTkxLJuPS/view?usp=sharing"
-)
+MODEL_BUNDLE_URL = "https://github.com/lordofkillz/DarkFusion/releases/tag/sam-3.1-weights"
 FEATURE_MODELS = {
-    "Sam/sam3.pt": 3_000_000_000,
-    "Sam/groundingdino_swint_ogc.pth": 600_000_000,
+    "Sam/sam3.pt": 3_502_755_717,
 }
 TRANSLATION_CODES = (
     "ar",
@@ -380,7 +378,7 @@ def main() -> int:
         print(f"Download: {MODEL_BUNDLE_URL}")
         print("Extract its Sam folder into UltraDarkFusion. See MODEL_SETUP.md.")
     else:
-        print("SAM3 and GroundingDINO model files verified.")
+        print("SAM 3.1 model files verified.")
 
     print(f"Bundled translations verified: {len(TRANSLATION_CODES)} languages.")
     print("UltraDarkFusion launch requirements verified.")

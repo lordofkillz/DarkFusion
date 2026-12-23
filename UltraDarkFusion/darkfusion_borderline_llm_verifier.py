@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-LLM-based borderline case verification using Qwen2-VL or LLaVA.
+Borderline verification with local Transformers or an existing Ollama service.
 
 For DINOv3 similarity in the 10-70% range (ambiguous), uses vision LLM to:
 1. Verify if label is correct for the object
 2. Provide confidence (high/medium/low)
 3. Suggest correct class if wrong
 
-Designed to run locally with Ollama for privacy and speed.
-Auto-setup: Automatically detects, installs, and starts Ollama if needed.
+Model setup is deferred until the scan actually needs an uncached verdict.
 """
 
 import os
@@ -28,15 +27,6 @@ import numpy as np
 from darkfusion_shape_verifier import shape_annotation_crop
 from darkfusion_ollama_memory import generate as generate_with_memory_tracking
 
-try:
-    from darkfusion_ollama_auto_setup import ensure_ollama_ready, check_ollama_running
-except ImportError:
-    # Fallback if auto-setup module not available
-    def ensure_ollama_ready(silent=True):
-        return False, None
-    def check_ollama_running():
-        return False
-
 logger = logging.getLogger(__name__)
 LLM_CACHE_VERSION = "borderline-object-crop-v2"
 LLM_PROMPT_VERSION = "saved-class-yes-no-v2"
@@ -51,7 +41,7 @@ class BorderlineLLMVerifier:
                  model: str = "qwen2-vl:4b",
                  fallback_model: str = "llava:7b",
                  cache_dir: Optional[str] = None,
-                 enabled: bool = True):
+                 enabled: bool = True, *, backend="ollama", qwen_path=None):
         """Initialize LLM verifier.
         
         Args:
@@ -61,6 +51,9 @@ class BorderlineLLMVerifier:
             cache_dir: Cache directory for results
             enabled: Whether to enable LLM verification
         """
+        self.backend = backend
+        self.qwen_path = qwen_path
+        self._qwen = None
         self.ollama_host = ollama_host
         self.model = model
         self.fallback_model = fallback_model
@@ -74,13 +67,7 @@ class BorderlineLLMVerifier:
         self._available_model_digest = ""
         
     def health_check(self) -> bool:
-        """Check if Ollama is running and models available.
-        
-        Auto-attempts setup if not running.
-        
-        Returns:
-            bool: True if at least one model is available
-        """
+        """Check local files or an existing service without installing software."""
         if self.health_checked:
             return self.available_model is not None
         
@@ -90,7 +77,20 @@ class BorderlineLLMVerifier:
             logger.info("LLM verification disabled")
             return False
         
-        # First check: Is Ollama already running?
+        if self.backend == "qwen":
+            from darkfusion_qwen import QWEN
+            folder = Path(self.qwen_path or QWEN).resolve()
+            weights = sorted(folder.glob("*.safetensors"))
+            if not weights or not (folder / "config.json").is_file():
+                return False
+            self.qwen_path = folder
+            assets = weights + sorted(folder.glob("*.json"))
+            self._available_model_digest = repr([
+                (str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in assets])
+            self.available_model = f"Transformers / {folder.name}"
+            return True
+        if self.backend != "ollama":
+            return False
         try:
             response = requests.get(
                 f"{self.ollama_host}/api/tags",
@@ -113,22 +113,6 @@ class BorderlineLLMVerifier:
         except Exception:
             pass
         
-        # Second attempt: Auto-setup Ollama
-        logger.info("Attempting automatic Ollama setup...")
-        try:
-            success, model = ensure_ollama_ready(silent=True)
-            if success and model:
-                self.available_model = model
-                logger.info(f"LLM verifier auto-setup successful, using: {model}")
-                return True
-        except Exception as e:
-            logger.debug(f"Auto-setup failed: {e}")
-        
-        # Fallback: Log why unavailable
-        logger.debug(
-            f"LLM verification unavailable. "
-            f"Install Ollama: https://ollama.ai, then pull model: ollama pull qwen2-vl:4b"
-        )
         return False
     
     def _image_to_base64(self, image_path: str) -> str:
@@ -173,10 +157,10 @@ class BorderlineLLMVerifier:
                 return {
                     "verified": None,
                     "confidence": None,
-                    "reasoning": "LLM unavailable - Ollama not running",
+                    "reasoning": "Selected vision model unavailable",
                     "suggested_class": None,
                     "cached": False,
-                    "error": "ollama_not_available",
+                    "error": "vision_model_unavailable",
                 }
         
         # Read once: the content hashed for caching is exactly what gets decoded
@@ -270,6 +254,16 @@ SUGGESTION: [class name if wrong, or "none" if correct]
 REASONING: [1-2 sentences explaining]"""
         
         try:
+            if self.backend == "qwen":
+                from io import BytesIO
+                from PIL import Image
+                from darkfusion_qwen import Qwen, _cuda_available
+                if self._qwen is None:
+                    self._qwen = Qwen(self.qwen_path, "cuda" if _cuda_available() else "cpu")
+                with Image.open(BytesIO(base64.b64decode(image_b64))) as crop:
+                    answer = self._qwen.generate_batch(
+                        [crop.convert("RGB")], prompt, max_new_tokens=96)[0]
+                return self._parse_llm_response(answer, class_name)
             response = generate_with_memory_tracking(
                 self.ollama_host,
                 {
@@ -295,6 +289,8 @@ REASONING: [1-2 sentences explaining]"""
             return self._unknown("llm_timeout", "LLM request timed out; object remains unverified")
         except Exception as e:
             logger.error(f"LLM request error: {e}")
+            if self.backend == "qwen":
+                self.available_model = self._qwen = None
             raise
     
     def _query_llm(self, image_path: str, class_name: str) -> Dict[str, Any]:
@@ -392,7 +388,9 @@ REASONING: [1-2 sentences explaining]"""
             "class": str(class_name), "bounds": normalized_bounds, "bounds_space": bounds_space,
             "model": self.available_model or self.model,
             "model_digest": getattr(self, "_available_model_digest", ""),
-            "host": self.ollama_host.rstrip("/"), "options": LLM_GENERATION_OPTIONS,
+            "backend": self.backend,
+            "host": self.ollama_host.rstrip("/") if self.backend == "ollama" else "local",
+            "options": LLM_GENERATION_OPTIONS if self.backend == "ollama" else {"greedy": True},
         }
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
     

@@ -2885,7 +2885,17 @@ def _run_sam3_batch(self):
                         adjusted_yolo_lines.append(output_line)
                     continue
 
-                seg_line = self._seg_line_from_mask(box_obj.class_id, mask, img_width, img_height)
+                seg_line = self._seg_line_from_mask(
+                    box_obj.class_id,
+                    mask,
+                    img_width,
+                    img_height,
+                    bridge_components=(
+                        actions["segmentation"]
+                        and main_loop_uses_sam
+                        and label_type == "bbox"
+                    ),
+                )
                 if seg_line:
                     seg_lines.append(seg_line)
 
@@ -3023,7 +3033,12 @@ def convert_bbox_to_segmentation(self, image, annotation_file):
             if mask is None or not mask.any():
                 continue
 
-            polygon = self.get_polygon_from_mask(mask, simplify=True, epsilon_factor=0.001)
+            polygon = self.get_polygon_from_mask(
+                mask,
+                simplify=True,
+                epsilon_factor=0.001,
+                bridge_components=True,
+            )
             if not polygon or len(polygon) < 3:
                 continue
 
