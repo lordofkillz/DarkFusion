@@ -124,7 +124,7 @@ perlin-noise==1.14
 protobuf==7.36.2
 Brotli==1.2.1
 anyio==4.15.1
-filelock==4.2.4
+filelock==4.3.0
 fonttools==4.67.0
 fsspec==2026.9.0
 idna==3.20
