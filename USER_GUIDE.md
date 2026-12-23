@@ -564,7 +564,7 @@ Several labelers can contribute to the same dataset. For example:
 1. Run a `.pt`, `.onnx`, or `.engine` detector.
 2. Leave **Overwrite existing labels** disabled.
 3. Run SAHI to recover small objects.
-4. Run DINO for classes the detector misses.
+4. Use Qwen or WeVisOne with SAM 3.1 for classes the detector misses.
 5. Review and remove duplicate, wrong-class, or low-quality annotations.
 
 Use overwrite only when the new pass is intended to replace the current label

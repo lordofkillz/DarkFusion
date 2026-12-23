@@ -74,11 +74,21 @@ strip; visual confirmations do not require OCR. First-use downloads/loading
 can take longer than normal inference. These models do not need a Google Drive
 bundle update. SAM3 shape analysis uses the existing `Sam/sam3.pt` checkpoint.
 
-For the optional YOLO OCR nameplate check in Auto Label, enable teammate
-filtering and the OCR option. This separate reader expects
-`UltraDarkFusion/weights/OCR/yolo26m-ocr.pt` and the isolated OCR runtime
-in `UltraDarkFusion/weights/OCR/runtime`. EasyOCR remains available for
-the existing teammate review workflow.
+For the optional YOLO OCR nameplate check in Auto Label, enable both
+teammate filtering and nameplate OCR. The separate CPU reader looks for
+`yolo26m-ocr.pt` and an isolated `runtime` subfolder in the OCR folder.
+The tested reader uses Ultralytics 8.4.254. Keep the main training runtime
+at the version pinned in the project requirements.
+
+| Installation | OCR folder |
+| --- | --- |
+| Source | `UltraDarkFusion\weights\OCR` |
+| Windows installer | `app\UltraDarkFusion\weights\OCR` inside the chosen installation |
+| Pip | `%LOCALAPPDATA%\DarkFusion\pip\models\sam31\OCR` |
+
+If you set `DARKFUSION_MODEL_DIR`, use its `OCR` subfolder. These optional
+files are separate from SAM. EasyOCR still serves the existing teammate
+review workflow.
 
 ## TensorRT engines
 
