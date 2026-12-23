@@ -64,7 +64,7 @@ lap==0.5.13
 sahi==0.11.36
 clip @ git+https://github.com/ultralytics/CLIP.git@88ade288431a46233f1556d1e141901b3ef0a36b
 
-transformers==5.20.2
+transformers==5.25.0
 tokenizers==0.23.3
 safetensors==0.8.0
 huggingface-hub==1.33.0
